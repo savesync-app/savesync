@@ -28,3 +28,4 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 jsonwebtoken = { version = "9", default-features = false }
 base64 = "0.22"
 ring = "0.17"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }

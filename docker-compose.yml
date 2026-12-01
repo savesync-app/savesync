@@ -31,7 +31,7 @@ services:
       # SAVESYNC_ADMIN_PASSWORD: change-me   # skips the first-run password page
       # SAVESYNC_NAME: Home NAS              # shown in the apps
       # SAVESYNC_MIRROR: "false"             # no plain copy of current saves in <data>/library
-      # SAVESYNC_STEAMGRIDDB_KEY: ...        # covers for non-Steam games (steamgriddb.com, free)
+      # SAVESYNC_STEAMGRIDDB_KEY: ...        # even more portrait covers (steamgriddb.com, free)
       # SAVESYNC_METADATA: "false"           # no internet lookups (covers, names, save database)
       #
       # Behind a reverse proxy (optional, it usually works without):

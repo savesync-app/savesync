@@ -68,6 +68,26 @@ fn clean_rom_title_dashed(input: &str) -> String {
     s.to_string()
 }
 
+/// A title as people write it: without ™ and ®, and without the "Nintendo Switch 2 Edition" the
+/// Switch title database adds (same game, same save).
+/// `The Legend of Zelda™: Tears of the Kingdom – Nintendo Switch™ 2 Edition` →
+/// `The Legend of Zelda: Tears of the Kingdom`.
+pub fn tidy_title(input: &str) -> String {
+    let s: String = input.chars().filter(|c| !matches!(c, '™' | '®' | '©')).collect();
+    let mut s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = s.to_lowercase();
+    for edition in ["nintendo switch 2 edition", "nintendo switch edition"] {
+        if let Some(i) = lower.rfind(edition) {
+            if i + edition.len() == lower.len() {
+                s.truncate(i);
+                s = s.trim_end_matches([' ', '-', '–', '—', ':', '(', '+']).trim_end().to_string();
+                break;
+            }
+        }
+    }
+    if s.is_empty() { input.trim().to_string() } else { s }
+}
+
 pub fn title_key(system: &str, title: &str) -> String {
     format!("title:{}:{}", system, normalize_title(title))
 }
@@ -160,6 +180,13 @@ mod tests {
     fn rom_and_store_titles_match() {
         assert_eq!(clean_rom_title("Legend of Zelda, The - Majora's Mask (USA) [!]"), "The Legend of Zelda: Majora's Mask");
         assert_eq!(clean_rom_title("Super Mario World (USA)"), "Super Mario World");
+        assert_eq!(
+            tidy_title("The Legend of Zelda™: Tears of the Kingdom – Nintendo Switch™ 2 Edition"),
+            "The Legend of Zelda: Tears of the Kingdom"
+        );
+        assert_eq!(tidy_title("Pokémon™ Scarlet"), "Pokémon Scarlet");
+        assert_eq!(tidy_title("Mario Kart™ 8 Deluxe"), "Mario Kart 8 Deluxe");
+        assert_eq!(tidy_title("ELDEN RING"), "ELDEN RING");
         let rom = normalize_title("Legend of Zelda, The - Majora's Mask (USA) [!]");
         let store = normalize_title("The Legend of Zelda™: Majora’s Mask");
         assert_eq!(rom, "the legend of zelda majoras mask");

@@ -5,6 +5,7 @@ use crate::db;
 use crate::state::{LudusaviCache, Shared};
 use anyhow::{anyhow, Result};
 use savesync_core::ludusavi::{build_index, LudusaviIndex};
+use savesync_core::names::tidy_title;
 use savesync_core::now_ms;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -98,11 +99,37 @@ pub fn sniff_image(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Keeps a cover, cut to 2:3 when it is not, so every app shows every game the same way.
 pub fn save_cover(state: &Shared, game_id: &str, data: &[u8]) -> Result<i64> {
+    save_cover_as(state, game_id, data, false)
+}
+
+/// A cover a lookup found. When it had to be cut to 2:3 (no portrait art anywhere yet), the
+/// server tries again later, for example when the RecompLauncher catalog grows.
+fn save_found_cover(state: &Shared, game_id: &str, data: &[u8]) -> Result<i64> {
+    save_cover_as(state, game_id, data, true)
+}
+
+/// Next to a cover that was cut from square or wide art: look again later.
+fn cut_marker(state: &Shared, game_id: &str) -> PathBuf {
+    cover_path(state, game_id).with_extension("cut")
+}
+
+fn save_cover_as(state: &Shared, game_id: &str, data: &[u8], found: bool) -> Result<i64> {
     if sniff_image(data).is_none() {
         return Err(anyhow!("not a supported image (jpeg, png, webp, gif, avif)"));
     }
+    let cut = crate::covers::to_two_by_three(data);
+    // Square or wide art (an eShop icon, a SNES box): not a real portrait cover.
+    let was_cut = !crate::covers::is_portrait(data);
+    let data = cut.as_deref().unwrap_or(data);
     crate::store::write_atomic(&cover_path(state, game_id), data)?;
+    // Only for covers SaveSync found: one someone uploaded stays.
+    if found && was_cut {
+        let _ = std::fs::write(cut_marker(state, game_id), b"");
+    } else {
+        let _ = std::fs::remove_file(cut_marker(state, game_id));
+    }
     let version = now_ms();
     db::game_set_cover(&state.db(), game_id, Some(version))?;
     Ok(version)
@@ -120,24 +147,36 @@ pub async fn download_image(state: &Shared, url: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Bump when cover sources are added, so games without a cover are looked up again once.
-const COVER_SOURCES: &str = "2";
+/// Bump when cover sources are added, so games without a (portrait) cover are looked up again once.
+const COVER_SOURCES: &str = "3";
+
+/// Sent on the metadata channel instead of a game id: look again at every game whose cover is
+/// missing or not 2:3.
+pub const RECHECK_COVERS: &str = "*recheck-covers*";
 
 pub async fn meta_loop(state: Shared, mut rx: mpsc::UnboundedReceiver<String>) {
-    if state.cfg.metadata && db::meta_get(&state.db(), "cover_sources").ok().flatten().as_deref() != Some(COVER_SOURCES) {
-        let ids = db::games_needing_meta(&state.db(), 0).unwrap_or_default();
-        if !ids.is_empty() {
-            tracing::info!("looking for covers of {} game(s)", ids.len());
+    // Also offline (SAVESYNC_METADATA=false): covers there are still cut to 2:3.
+    if db::meta_get(&state.db(), "cover_sources").ok().flatten().as_deref() != Some(COVER_SOURCES) {
+        // The RecompLauncher catalog has the best covers for consoles: wait for it a little.
+        for _ in 0..(if state.cfg.metadata { 90 } else { 0 }) {
+            if state.catalog.read().unwrap().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        for id in ids {
-            enrich(&state, &id, false).await;
-        }
+        recheck_covers(&state).await;
         let _ = db::meta_set(&state.db(), "cover_sources", COVER_SOURCES);
     }
     let mut tick = tokio::time::interval(Duration::from_secs(6 * 3600));
     loop {
         tokio::select! {
-            Some(id) = rx.recv() => enrich(&state, &id, false).await,
+            Some(id) = rx.recv() => {
+                if id == RECHECK_COVERS {
+                    recheck_covers(&state).await;
+                } else {
+                    enrich(&state, &id, false).await;
+                }
+            }
             _ = tick.tick() => {
                 let ids = db::games_needing_meta(&state.db(), DAY_MS).unwrap_or_default();
                 for id in ids {
@@ -146,6 +185,42 @@ pub async fn meta_loop(state: Shared, mut rx: mpsc::UnboundedReceiver<String>) {
                 }
             }
         }
+    }
+}
+
+/// Games without a cover, or with one that is not 2:3 (from before covers were all portrait):
+/// look for a portrait cover. When none turns up, cut the one there is to 2:3.
+async fn recheck_covers(state: &Shared) {
+    let games = db::games(&state.db()).unwrap_or_default();
+    let mut todo = Vec::new();
+    for g in &games {
+        let cut = cut_marker(state, &g.id).exists();
+        // Titles from before: without ™ and "Nintendo Switch 2 Edition", so they match covers.
+        let tidy = tidy_title(&g.title);
+        if tidy != g.title {
+            let guess = db::game_title_guess(&state.db(), &g.id).unwrap_or(false);
+            let _ = db::game_set_title(&state.db(), &g.id, &tidy, guess);
+        }
+        match std::fs::read(cover_path(state, &g.id)) {
+            Ok(bytes) if crate::covers::is_two_by_three(&bytes) && !cut => {}
+            Ok(_) => todo.push((g.id.clone(), true)),
+            Err(_) => todo.push((g.id.clone(), false)),
+        }
+    }
+    if todo.is_empty() {
+        return;
+    }
+    tracing::info!("looking for portrait covers of {} game(s)", todo.len());
+    for (id, has_cover) in todo {
+        enrich(state, &id, has_cover).await;
+        if has_cover {
+            if let Ok(bytes) = std::fs::read(cover_path(state, &id)) {
+                if !crate::covers::is_two_by_three(&bytes) {
+                    let _ = save_cover(state, &id, &bytes);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
     }
 }
 
@@ -176,8 +251,8 @@ async fn enrich_inner(state: &Shared, game_id: &str, force: bool) -> Result<()> 
 
     if guess {
         let better = match (steam_id, &switch_entry) {
-            (Some(id), _) => steam_name(state, id).await.ok(),
-            (None, Some(entry)) => Some(entry.0.clone()),
+            (Some(id), _) => steam_name(state, id).await.ok().map(|t| tidy_title(&t)),
+            (None, Some(entry)) => Some(tidy_title(&entry.0)),
             _ => None,
         };
         if let Some(title) = better {
@@ -192,6 +267,7 @@ async fn enrich_inner(state: &Shared, game_id: &str, force: bool) -> Result<()> 
     // The title may just have been improved above.
     let title = db::game(&state.db(), game_id)?.map(|g| g.title).unwrap_or(game.title.clone());
     let reliable = !db::game_title_guess(&state.db(), game_id)?;
+    let title = tidy_title(&title);
     let lookup = crate::covers::Lookup {
         title: &title,
         system: &game.system,
@@ -201,7 +277,7 @@ async fn enrich_inner(state: &Shared, game_id: &str, force: bool) -> Result<()> 
     };
     match crate::covers::find(state, &lookup).await {
         Some(found) => {
-            save_cover(state, game_id, &found.bytes)?;
+            save_found_cover(state, game_id, &found.bytes)?;
             if let Some(id) = found.steam_id {
                 db::game_set_steam(&state.db(), game_id, id)?;
             }

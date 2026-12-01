@@ -9,25 +9,15 @@
   }
   let { game, rounded = 'var(--radius)' }: Props = $props();
 
+  // The server keeps every cover in 2:3, so it always fills the card, as in the desktop app.
   let failed = $state(false);
-  /** fill: portrait art; icon: square eShop icons; box: landscape box art (SNES, N64, …). */
-  let mode = $state<'fill' | 'icon' | 'box'>('fill');
   const url = $derived(failed ? null : api.coverUrl(game));
   const sys = $derived(system(game.system));
-
-  function onload(e: Event) {
-    const img = e.currentTarget as HTMLImageElement;
-    const r = img.naturalWidth / Math.max(1, img.naturalHeight);
-    mode = r <= 0.8 ? 'fill' : r < 1.15 ? 'icon' : 'box';
-  }
 </script>
 
 <div class="cover" style="border-radius:{rounded}; background:{placeholderGradient(game.title)}">
   {#if url}
-    {#if mode !== 'fill'}
-      <img class="backdrop" src={url} alt="" aria-hidden="true" />
-    {/if}
-    <img class="art {mode}" src={url} alt="" loading="lazy" {onload} onerror={() => (failed = true)} />
+    <img class="art" src={url} alt="" loading="lazy" onerror={() => (failed = true)} />
   {:else}
     <!-- No art anywhere: a designed poster with the title. -->
     <div class="poster">
@@ -52,26 +42,6 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
-  }
-  .art.icon {
-    object-fit: contain;
-    padding: 14%;
-    border-radius: 18%;
-    filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.45));
-  }
-  .art.box {
-    object-fit: contain;
-    padding: 0 7%;
-    border-radius: 4px;
-    filter: drop-shadow(0 14px 22px rgba(0, 0, 0, 0.55));
-  }
-  .backdrop {
-    position: absolute;
-    inset: -20%;
-    width: 140%;
-    height: 140%;
-    object-fit: cover;
-    filter: blur(26px) saturate(1.35) brightness(0.62);
   }
   .poster {
     position: absolute;

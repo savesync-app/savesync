@@ -3,6 +3,7 @@
 
 mod api;
 mod auth;
+mod catalog;
 mod covers;
 mod db;
 mod error;
@@ -42,6 +43,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     tokio::spawn(meta::ludusavi_loop(state.clone()));
+    tokio::spawn(catalog::run(state.clone()));
     tokio::spawn(meta::meta_loop(state.clone(), meta_rx));
     tokio::spawn(maintenance::run(state.clone(), changed_rx));
     tokio::spawn(steam::run(state.clone()));

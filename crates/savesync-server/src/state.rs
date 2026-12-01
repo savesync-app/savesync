@@ -92,6 +92,8 @@ pub struct AppState {
     pub changed_tx: mpsc::UnboundedSender<String>,
     pub steam: crate::steam::Steam,
     pub oidc: crate::oidc::Oidc,
+    /// Covers from the RecompLauncher catalog, by game.
+    pub catalog: RwLock<Option<crate::catalog::Covers>>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -119,6 +121,7 @@ impl AppState {
             changed_tx,
             steam,
             oidc: Default::default(),
+            catalog: RwLock::new(None),
         });
         Ok((state, meta_rx, changed_rx))
     }
