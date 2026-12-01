@@ -6,6 +6,7 @@
   import Modal from '../lib/components/Modal.svelte';
   import Segmented from '../lib/components/Segmented.svelte';
   import { platformLabel, timeAgo } from '../lib/format';
+  import { t } from '../lib/i18n.svelte';
   import { app, router } from '../lib/state.svelte';
   import type { Device, PairingCode } from '../lib/types';
 
@@ -43,7 +44,7 @@
     void load();
   }
   function copy(text: string) {
-    navigator.clipboard?.writeText(text).then(() => app.toast('Copied', 'ok'));
+    navigator.clipboard?.writeText(text).then(() => app.toast(t('Copied'), 'ok'));
   }
 
   async function rename(d: Device) {
@@ -53,12 +54,12 @@
   }
   async function remove(d: Device) {
     const ok = await app.confirm({
-      title: `Remove ${d.name}?`,
-      message: 'The device stops syncing until it is paired again. Its saves stay on the server.',
-      confirm: 'Remove',
+      title: t('Remove {name}?', { name: d.name }),
+      message: t('The device stops syncing until it is paired again. Its saves stay on the server.'),
+      confirm: t('Remove'),
       danger: true,
     });
-    if (ok && (await app.run(() => api.deleteDevice(d.id).then(() => true), 'Device removed'))) void load();
+    if (ok && (await app.run(() => api.deleteDevice(d.id).then(() => true), t('Device removed')))) void load();
   }
 
   function icon(p: string) {
@@ -69,11 +70,11 @@
 <div class="page">
   <div class="page-head">
     <div>
-      <h1>Devices</h1>
-      <p class="sub">PCs, handhelds and servers that sync their saves here.</p>
+      <h1>{t('Devices')}</h1>
+      <p class="sub">{t('PCs, handhelds and servers that sync their saves here.')}</p>
     </div>
     {#if app.isAdmin}
-      <Button variant="primary" icon={Plus} onclick={openAdd}>Add device</Button>
+      <Button variant="primary" icon={Plus} onclick={openAdd}>{t('Add device')}</Button>
     {/if}
   </div>
 
@@ -88,10 +89,10 @@
             <strong class="ellipsis">{d.name}</strong>
             <div class="faint small">{platformLabel(d.platform)}{#if d.version}&nbsp;· v{d.version}{/if}</div>
           </div>
-          <Badge tone={online ? 'ok' : 'neutral'} dot={online ? 'var(--ok)' : 'var(--text-3)'}>{online ? 'Online' : timeAgo(d.last_seen)}</Badge>
+          <Badge tone={online ? 'ok' : 'neutral'} dot={online ? 'var(--ok)' : 'var(--text-3)'}>{online ? t('Online') : timeAgo(d.last_seen)}</Badge>
         </div>
         <div class="row foot">
-          <span class="faint small grow">Added {timeAgo(d.created_at)}</span>
+          <span class="faint small grow">{t('Added {when}', { when: timeAgo(d.created_at) })}</span>
           {#if app.isAdmin}
             <Button size="sm" variant="ghost" iconOnly icon={Pencil} title="Rename" onclick={() => rename(d)} />
             <Button size="sm" variant="ghost" iconOnly icon={Trash2} title="Remove" onclick={() => remove(d)} />
@@ -102,21 +103,21 @@
   </div>
 </div>
 
-<Modal open={addOpen} title="Add a device" subtitle="Pair a PC, Steam Deck or server in under a minute." width={560} onclose={closeAdd}>
+<Modal open={addOpen} title={t('Add a device')} subtitle={t('Pair a PC, Steam Deck or server in under a minute.')} width={560} onclose={closeAdd}>
   <div class="pair">
     <div class="code-box">
-      <span class="faint small">Pairing code</span>
+      <span class="faint small">{t('Pairing code')}</span>
       <div class="code">{code?.code.slice(0, 3) ?? '···'}<span>-</span>{code?.code.slice(3) ?? '···'}</div>
       <span class="faint small">
-        {#if remaining > 0}valid for {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}{:else if code}expired{/if}
+        {#if remaining > 0}{t('valid for {time}', { time: `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}` })}{:else if code}{t('expired')}{/if}
       </span>
-      {#if code && remaining === 0}<Button size="sm" onclick={openAdd}>New code</Button>{/if}
+      {#if code && remaining === 0}<Button size="sm" onclick={openAdd}>{t('New code')}</Button>{/if}
     </div>
     <div class="server">
-      <span class="faint small">Server address</span>
+      <span class="faint small">{t('Server address')}</span>
       <div class="row">
         <code class="grow ellipsis">{serverUrl}</code>
-        <Button size="sm" variant="ghost" iconOnly icon={Copy} title="Copy" onclick={() => copy(serverUrl)} />
+        <Button size="sm" variant="ghost" iconOnly icon={Copy} title={t('Copy')} onclick={() => copy(serverUrl)} />
       </div>
     </div>
 
@@ -126,33 +127,33 @@
       options={[
         { value: 'desktop', label: 'Windows / Linux / macOS' },
         { value: 'deck', label: 'Steam Deck' },
-        { value: 'cli', label: 'Command line' },
+        { value: 'cli', label: t('Command line') },
       ]}
     />
     {#if tab === 'desktop'}
       <ol class="steps">
-        <li>Install and open the <strong>SaveSync</strong> desktop app.</li>
-        <li>Enter the server address and the code above. That's it.</li>
-        <li>The app finds your saves, keeps syncing in the background and lives in the tray.</li>
+        <li>{@html t('Install and open the <strong>SaveSync</strong> desktop app.')}</li>
+        <li>{t("Enter the server address and the code above. That's it.")}</li>
+        <li>{t('The app finds your saves, keeps syncing in the background and lives in the tray.')}</li>
       </ol>
     {:else if tab === 'deck'}
       <ol class="steps">
-        <li>Install <strong>Decky Loader</strong>, then the <strong>SaveSync</strong> plugin.</li>
-        <li>Open the plugin from the Quick Access menu <span class="kbd">···</span> and enter the address and code.</li>
-        <li>Saves sync when a game starts and when it closes, plus every few minutes.</li>
+        <li>{@html t('Install <strong>Decky Loader</strong>, then the <strong>SaveSync</strong> plugin.')}</li>
+        <li>{@html t('Open the plugin from the Quick Access menu <span class="kbd">···</span> and enter the address and code.')}</li>
+        <li>{t('Saves sync when a game starts and when it closes, plus every few minutes.')}</li>
       </ol>
     {:else}
-      <p class="muted small">For servers, NAS boxes or scripted setups:</p>
+      <p class="muted small">{t('For servers, NAS boxes or scripted setups:')}</p>
       <div class="cmd row">
         <Terminal size={15} />
         <code class="grow">savesync pair {serverUrl} {code?.code ?? '······'}</code>
-        <Button size="sm" variant="ghost" iconOnly icon={Copy} title="Copy" onclick={() => copy(`savesync pair ${serverUrl} ${code?.code ?? ''}`)} />
+        <Button size="sm" variant="ghost" iconOnly icon={Copy} title={t('Copy')} onclick={() => copy(`savesync pair ${serverUrl} ${code?.code ?? ''}`)} />
       </div>
-      <p class="faint small">Then <code>savesync install-service</code> keeps it running in the background.</p>
+      <p class="faint small">{@html t('Then <code>savesync install-service</code> keeps it running in the background.')}</p>
     {/if}
   </div>
   {#snippet footer()}
-    <Button variant="primary" onclick={closeAdd}>Done</Button>
+    <Button variant="primary" onclick={closeAdd}>{t('Done')}</Button>
   {/snippet}
 </Modal>
 

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { MonitorSmartphone } from '@lucide/svelte';
   import { system, timeAgo } from '../format';
+  import { tn } from '../i18n.svelte';
   import type { Game } from '../types';
   import Cover from './Cover.svelte';
 
@@ -15,7 +16,7 @@
     <Cover {game} />
     <div class="shade"></div>
     {#if devices > 1}
-      <span class="devices" title="{devices} devices"><MonitorSmartphone size={12} />{devices}</span>
+      <span class="devices" title={tn(devices, '{n} device', '{n} devices')}><MonitorSmartphone size={12} />{devices}</span>
     {/if}
   </div>
   <div class="info">

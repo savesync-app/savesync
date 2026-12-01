@@ -23,7 +23,8 @@
   import Cover from '../lib/components/Cover.svelte';
   import Modal from '../lib/components/Modal.svelte';
   import Segmented from '../lib/components/Segmented.svelte';
-  import { bytes, dateTime, errorMessage, kindLabel, modeLabel, platformLabel, plural, system, timeAgo } from '../lib/format';
+  import { bytes, dateTime, errorMessage, kindLabel, modeLabel, platformLabel, system, timeAgo } from '../lib/format';
+  import { msg, t, tn } from '../lib/i18n.svelte';
   import { app, router } from '../lib/state.svelte';
   import type { Game, Retention, Snapshot, SnapshotDetail, SourceInfo } from '../lib/types';
 
@@ -76,13 +77,13 @@
 
   async function restore(s: Snapshot) {
     const ok = await app.confirm({
-      title: 'Restore this checkpoint?',
-      message: `The save from ${dateTime(s.created_at)} becomes the current one. Your devices download it on their next sync. Nothing is lost: today's save stays in the history.`,
-      confirm: 'Restore',
+      title: t('Restore this checkpoint?'),
+      message: t("The save from {when} becomes the current one and your devices download it on their next sync. Nothing is lost: today's save stays in the history.", { when: dateTime(s.created_at) }),
+      confirm: t('Restore'),
     });
     if (!ok) return;
     busy = s.id;
-    const r = await app.run(() => api.restore(id, s.id), 'Checkpoint restored');
+    const r = await app.run(() => api.restore(id, s.id), t('Checkpoint restored'));
     busy = null;
     if (r) await load();
   }
@@ -94,13 +95,13 @@
 
   async function remove(s: Snapshot) {
     const ok = await app.confirm({
-      title: 'Delete checkpoint?',
-      message: `The checkpoint from ${dateTime(s.created_at)} is deleted for good.`,
-      confirm: 'Delete',
+      title: t('Delete checkpoint?'),
+      message: t('The checkpoint from {when} is deleted for good.', { when: dateTime(s.created_at) }),
+      confirm: t('Delete'),
       danger: true,
     });
     if (!ok) return;
-    if (await app.run(() => api.deleteSnapshot(id, s.id).then(() => true), 'Checkpoint deleted')) void load();
+    if (await app.run(() => api.deleteSnapshot(id, s.id).then(() => true), t('Checkpoint deleted'))) void load();
   }
 
   function download(s: Snapshot) {
@@ -127,7 +128,7 @@
   }
   async function saveEdit() {
     saving = true;
-    const g = await app.run(() => api.updateGame(id, { title: editTitle, cover_url: editCover || undefined }), 'Saved');
+    const g = await app.run(() => api.updateGame(id, { title: editTitle, cover_url: editCover || undefined }), t('Saved'));
     saving = false;
     if (g) {
       game = g;
@@ -138,7 +139,7 @@
   async function uploadCover(e: Event) {
     const file = (e.currentTarget as HTMLInputElement).files?.[0];
     if (!file) return;
-    const g = await app.run(() => api.uploadCover(id, file), 'Cover updated');
+    const g = await app.run(() => api.uploadCover(id, file), t('Cover updated'));
     if (g) {
       game = g;
       app.upsertGame(g);
@@ -149,7 +150,7 @@
     if (g) {
       game = g;
       app.upsertGame(g);
-      app.toast(g.cover ? 'Cover updated' : 'No cover found online, upload one instead', g.cover ? 'ok' : 'warn');
+      app.toast(g.cover ? t('Cover updated') : t('No cover found online, upload one instead'), g.cover ? 'ok' : 'warn');
     }
   }
 
@@ -162,13 +163,14 @@
   );
   async function merge(other: Game) {
     const ok = await app.confirm({
-      title: `Merge “${other.title}” into this game?`,
-      message:
+      title: t('Merge “{game}” into this game?', { game: other.title }),
+      message: t(
         'Both become one game: their save locations sync together and the checkpoints of both are kept. Use this when an emulator, a recomp or another launcher shows the same game twice.',
-      confirm: 'Merge',
+      ),
+      confirm: t('Merge'),
     });
     if (!ok) return;
-    const g = await app.run(() => api.mergeGame(id, other.id), 'Games merged');
+    const g = await app.run(() => api.mergeGame(id, other.id), t('Games merged'));
     if (g) {
       mergeOpen = false;
       app.games = app.games.filter((x) => x.id !== other.id);
@@ -185,7 +187,7 @@
     retentionOpen = true;
   }
   async function saveRetention() {
-    const g = await app.run(() => api.updateGame(id, { retention: rCustom ? rValues : null }), 'Saved');
+    const g = await app.run(() => api.updateGame(id, { retention: rCustom ? rValues : null }), t('Saved'));
     if (g) {
       game = g;
       retentionOpen = false;
@@ -195,13 +197,13 @@
   async function deleteGame() {
     if (!game) return;
     const ok = await app.confirm({
-      title: `Delete ${game.title}?`,
-      message: 'All checkpoints of this game are deleted from the server. Saves on your devices are not touched; if a device still has the game, it is uploaded again on its next sync.',
-      confirm: 'Delete game',
+      title: t('Delete {game}?', { game: game.title }),
+      message: t('All checkpoints of this game are deleted from the server. Saves on your devices are not touched; if a device still has the game, it is uploaded again on its next sync.'),
+      confirm: t('Delete game'),
       danger: true,
     });
     if (!ok) return;
-    if (await app.run(() => api.deleteGame(id).then(() => true), 'Game deleted')) {
+    if (await app.run(() => api.deleteGame(id).then(() => true), t('Game deleted'))) {
       app.games = app.games.filter((g) => g.id !== id);
       router.go('/');
     }
@@ -214,8 +216,8 @@
 
 {#if notFound}
   <div class="page">
-    <a class="back" href="#/"><ArrowLeft size={16} /> Library</a>
-    <p class="muted">This game does not exist (anymore).</p>
+    <a class="back" href="#/"><ArrowLeft size={16} /> {t('Library')}</a>
+    <p class="muted">{t('This game does not exist (anymore).')}</p>
   </div>
 {:else if game && sys}
   <section class="hero">
@@ -224,30 +226,30 @@
     <div class="hero-inner">
       <div class="cover-col"><Cover {game} rounded="var(--radius-lg)" /></div>
       <div class="hero-text">
-        <a class="back" href="#/"><ArrowLeft size={16} /> Library</a>
+        <a class="back" href="#/"><ArrowLeft size={16} /> {t('Library')}</a>
         <div class="row wrap">
           <Badge dot={sys.color}>{sys.label}</Badge>
           {#if game.steam_appid}<Badge>Steam {game.steam_appid}</Badge>{/if}
         </div>
         <h1>{game.title}</h1>
         <div class="stats">
-          <div><span>Current save</span><strong>{bytes(game.head_size)}</strong><em>{plural(game.head_files, 'file')}</em></div>
-          <div><span>Checkpoints</span><strong>{game.snapshot_count}</strong><em>kept on the server</em></div>
+          <div><span>{t('Current save')}</span><strong>{bytes(game.head_size)}</strong><em>{tn(game.head_files, '{n} file', '{n} files')}</em></div>
+          <div><span>{t('Checkpoints')}</span><strong>{game.snapshot_count}</strong><em>{t('kept on the server')}</em></div>
           <div>
-            <span>Last change</span><strong>{timeAgo(game.updated_at)}</strong><em>{game.last_device ?? '–'}</em>
+            <span>{t('Last change')}</span><strong>{timeAgo(game.updated_at)}</strong><em>{game.last_device ?? '–'}</em>
           </div>
-          <div><span>Devices</span><strong>{byDevice.length}</strong><em>{plural(game.sources.length, 'location')}</em></div>
+          <div><span>{t('Devices')}</span><strong>{byDevice.length}</strong><em>{tn(game.sources.length, '{n} location', '{n} locations')}</em></div>
         </div>
         <div class="row wrap actions">
           {#if game.head}
             <Button variant="primary" icon={Download} onclick={() => game?.head && download(snaps.find((s) => s.is_head)!)}
-              >Download save</Button
+              >{t('Download save')}</Button
             >
           {/if}
-          <Button icon={Pencil} onclick={openEdit}>Edit</Button>
-          <Button icon={GitMerge} onclick={() => ((mergeQuery = ''), (mergeOpen = true))}>Merge</Button>
+          <Button icon={Pencil} onclick={openEdit}>{t('Edit')}</Button>
+          <Button icon={GitMerge} onclick={() => ((mergeQuery = ''), (mergeOpen = true))}>{t('Merge')}</Button>
           {#if app.isAdmin}
-            <Button variant="ghost" icon={Trash2} iconOnly title="Delete game" onclick={deleteGame} />
+            <Button variant="ghost" icon={Trash2} iconOnly title={t('Delete game')} onclick={deleteGame} />
           {/if}
         </div>
       </div>
@@ -258,17 +260,18 @@
     <div class="columns">
       <section class="card">
         <div class="section-title card-pad head">
-          <h2>Checkpoints</h2>
+          <h2>{t('Checkpoints')}</h2>
           {#if retention}
             <button class="link" onclick={openRetention}>
               <ShieldCheck size={15} />
-              Keeps last {retention.keep_last}{#if retention.keep_daily}, {retention.keep_daily} daily{/if}{#if retention.keep_weekly}, {retention.keep_weekly}
-                weekly{/if}
+              {retention.keep_daily || retention.keep_weekly
+                ? t('Keeps last {last}, {daily} daily, {weekly} weekly', { last: retention.keep_last, daily: retention.keep_daily, weekly: retention.keep_weekly })
+                : t('Keeps last {last}', { last: retention.keep_last })}
             </button>
           {/if}
         </div>
         {#if snaps.length === 0}
-          <p class="muted card-pad">No checkpoints yet.</p>
+          <p class="muted card-pad">{t('No checkpoints yet.')}</p>
         {/if}
         <ol class="timeline">
           {#each snaps as s (s.id)}
@@ -279,22 +282,22 @@
                   <div class="row wrap line1">
                     <strong>{timeAgo(s.created_at)}</strong>
                     <span class="faint small">{dateTime(s.created_at)}</span>
-                    {#if s.is_head}<Badge tone="accent">Current</Badge>{/if}
-                    {#if s.pinned}<Badge tone="info">Pinned</Badge>{/if}
-                    {#if s.kind !== 'auto'}<Badge tone={s.kind === 'conflict' ? 'warn' : 'neutral'}>{kindLabel[s.kind]}</Badge>{/if}
+                    {#if s.is_head}<Badge tone="accent">{t('Current')}</Badge>{/if}
+                    {#if s.pinned}<Badge tone="info">{t('Pinned')}</Badge>{/if}
+                    {#if s.kind !== 'auto'}<Badge tone={s.kind === 'conflict' ? 'warn' : 'neutral'}>{kindLabel(s.kind)}</Badge>{/if}
                   </div>
                   <div class="muted small line2">
-                    {s.device_name ?? 'Unknown device'}{#if s.source_label}&nbsp;· {s.source_label}{/if} · {bytes(s.total_size)} ·
-                    {plural(s.file_count, 'file')}
+                    {s.device_name ?? t('Unknown device')}{#if s.source_label}&nbsp;· {s.source_label}{/if} · {bytes(s.total_size)} ·
+                    {tn(s.file_count, '{n} file', '{n} files')}
                   </div>
-                  {#if s.label}<div class="label small">{s.label}</div>{/if}
+                  {#if s.label}<div class="label small">{msg(s.label)}</div>{/if}
                 </button>
                 <div class="tools">
-                  <Button variant="ghost" size="sm" iconOnly icon={s.pinned ? PinOff : Pin} title={s.pinned ? 'Unpin' : 'Pin (keep forever)'} onclick={() => pin(s)} />
-                  <Button variant="ghost" size="sm" iconOnly icon={Download} title="Download as ZIP" loading={busy === s.id} onclick={() => download(s)} />
+                  <Button variant="ghost" size="sm" iconOnly icon={s.pinned ? PinOff : Pin} title={s.pinned ? t('Unpin') : t('Pin (keep forever)')} onclick={() => pin(s)} />
+                  <Button variant="ghost" size="sm" iconOnly icon={Download} title={t('Download as ZIP')} loading={busy === s.id} onclick={() => download(s)} />
                   {#if !s.is_head}
-                    <Button variant="ghost" size="sm" iconOnly icon={RotateCcw} title="Restore" onclick={() => restore(s)} />
-                    <Button variant="ghost" size="sm" iconOnly icon={Trash2} title="Delete" onclick={() => remove(s)} />
+                    <Button variant="ghost" size="sm" iconOnly icon={RotateCcw} title={t('Restore')} onclick={() => restore(s)} />
+                    <Button variant="ghost" size="sm" iconOnly icon={Trash2} title={t('Delete')} onclick={() => remove(s)} />
                   {/if}
                   <span class="chev" class:rot={expanded === s.id}><ChevronDown size={16} /></span>
                 </div>
@@ -302,10 +305,10 @@
               {#if expanded === s.id}
                 <div class="detail fade-up">
                   <label class="field">
-                    Note
+                    {t('Note')}
                     <input
                       class="input"
-                      placeholder="e.g. before the final boss"
+                      placeholder={t('e.g. before the final boss')}
                       value={s.label ?? ''}
                       onchange={(e) => saveLabel(s, e.currentTarget.value)}
                     />
@@ -321,7 +324,7 @@
                       {/each}
                     </ul>
                   {:else}
-                    <p class="faint small">Loading files…</p>
+                    <p class="faint small">{t('Loading files…')}</p>
                   {/if}
                 </div>
               {/if}
@@ -332,9 +335,9 @@
 
       <aside class="side">
         <section class="card card-pad">
-          <div class="section-title"><h2>Where it's saved</h2></div>
+          <div class="section-title"><h2>{t("Where it's saved")}</h2></div>
           {#if byDevice.length === 0}
-            <p class="muted small">No device has reported this game yet.</p>
+            <p class="muted small">{t('No device has reported this game yet.')}</p>
           {/if}
           <div class="devices">
             {#each byDevice as sources (sources[0].device_id)}
@@ -344,7 +347,7 @@
                   <div class="dev-icon"><Icon size={16} /></div>
                   <div class="grow">
                     <strong>{sources[0].device_name}</strong>
-                    <div class="faint small">{platformLabel(sources[0].platform)} · seen {timeAgo(sources[0].last_seen)}</div>
+                    <div class="faint small">{platformLabel(sources[0].platform)} · {t('seen {when}', { when: timeAgo(sources[0].last_seen) })}</div>
                   </div>
                 </div>
                 {#each sources as src (src.local_id)}
@@ -352,7 +355,7 @@
                     <div class="row">
                       <span class="src-label">{src.label}</span>
                       <span class="grow"></span>
-                      <Badge tone={src.mode === 'sync' ? 'ok' : src.mode === 'backup' ? 'info' : 'neutral'}>{modeLabel[src.mode]}</Badge>
+                      <Badge tone={src.mode === 'sync' ? 'ok' : src.mode === 'backup' ? 'info' : 'neutral'}>{modeLabel(src.mode)}</Badge>
                     </div>
                     <code class="path" title={src.root}>{src.root}</code>
                   </div>
@@ -362,48 +365,47 @@
           </div>
         </section>
         <section class="card card-pad hint">
-          <h3>One game, one save</h3>
+          <h3>{t('One game, one save')}</h3>
           <p class="muted small">
-            All places that hold this game (emulators, recomps, Steam, Hydra, other devices) share one save and one history. If
-            the same game shows up twice in your library, use <strong>Merge</strong>.
+            {@html t('All places that hold this game (emulators, recomps, Steam, Hydra, other devices) share one save and one history. If the same game shows up twice in your library, use <strong>Merge</strong>.')}
           </p>
         </section>
       </aside>
     </div>
   </div>
 
-  <Modal open={editOpen} title="Edit game" onclose={() => (editOpen = false)}>
+  <Modal open={editOpen} title={t('Edit game')} onclose={() => (editOpen = false)}>
     <div class="form">
-      <label class="field">Title <input class="input" bind:value={editTitle} /></label>
+      <label class="field">{t('Title')} <input class="input" bind:value={editTitle} /></label>
       <label class="field">
-        Cover image URL
+        {t('Cover image URL')}
         <input class="input" placeholder="https://…" bind:value={editCover} />
-        <span class="hint">A 600×900 grid image works best, e.g. from SteamGridDB.</span>
+        <span class="hint">{t('A 600×900 grid image works best, e.g. from SteamGridDB.')}</span>
       </label>
       <div class="row wrap">
         <input bind:this={fileInput} type="file" accept="image/*" hidden onchange={uploadCover} />
-        <Button size="sm" icon={ImageUp} onclick={() => fileInput?.click()}>Upload image</Button>
-        <Button size="sm" variant="ghost" icon={RefreshCw} onclick={refreshCover}>Find cover online</Button>
+        <Button size="sm" icon={ImageUp} onclick={() => fileInput?.click()}>{t('Upload image')}</Button>
+        <Button size="sm" variant="ghost" icon={RefreshCw} onclick={refreshCover}>{t('Find cover online')}</Button>
       </div>
       <div>
-        <div class="faint small">Matching keys</div>
+        <div class="faint small">{t('Matching keys')}</div>
         <div class="row wrap keys">{#each game.keys as k (k)}<code>{k}</code>{/each}</div>
       </div>
     </div>
     {#snippet footer()}
-      <Button variant="ghost" onclick={() => (editOpen = false)}>Cancel</Button>
-      <Button variant="primary" loading={saving} onclick={saveEdit}>Save</Button>
+      <Button variant="ghost" onclick={() => (editOpen = false)}>{t('Cancel')}</Button>
+      <Button variant="primary" loading={saving} onclick={saveEdit}>{t('Save')}</Button>
     {/snippet}
   </Modal>
 
   <Modal
     open={mergeOpen}
-    title="Merge with another game"
-    subtitle="Pick the duplicate. It is merged into “{game.title}”."
+    title={t('Merge with another game')}
+    subtitle={t('Pick the duplicate. It is merged into “{game}”.', { game: game.title })}
     width={560}
     onclose={() => (mergeOpen = false)}
   >
-    <input class="input" placeholder="Search" bind:value={mergeQuery} />
+    <input class="input" placeholder={t('Search')} bind:value={mergeQuery} />
     <div class="merge-list">
       {#each mergeCandidates as g (g.id)}
         <button class="merge-item" onclick={() => merge(g)}>
@@ -411,44 +413,43 @@
           <div class="grow">
             <strong>{g.title}</strong>
             <div class="faint small">
-              {system(g.system).label} · {g.sources.map((s) => s.label).filter((v, i, a) => a.indexOf(v) === i).join(', ') || 'no sources'}
+              {system(g.system).label} · {g.sources.map((s) => s.label).filter((v, i, a) => a.indexOf(v) === i).join(', ') || t('no sources')}
             </div>
           </div>
           <GitMerge size={16} />
         </button>
       {:else}
-        <p class="muted small">No other games.</p>
+        <p class="muted small">{t('No other games.')}</p>
       {/each}
     </div>
   </Modal>
 
-  <Modal open={retentionOpen} title="Checkpoints to keep" onclose={() => (retentionOpen = false)}>
+  <Modal open={retentionOpen} title={t('Checkpoints to keep')} onclose={() => (retentionOpen = false)}>
     <div class="form">
       <Segmented
         value={rCustom ? 'custom' : 'default'}
         onchange={(v) => (rCustom = v === 'custom')}
         options={[
-          { value: 'default', label: 'Server default' },
-          { value: 'custom', label: 'Custom for this game' },
+          { value: 'default', label: t('Server default') },
+          { value: 'custom', label: t('Custom for this game') },
         ]}
       />
       <div class="nums" class:disabled={!rCustom}>
-        <label class="field">Last saves <input class="input" type="number" min="1" bind:value={rValues.keep_last} disabled={!rCustom} /></label>
-        <label class="field">Daily <input class="input" type="number" min="0" bind:value={rValues.keep_daily} disabled={!rCustom} /></label>
-        <label class="field">Weekly <input class="input" type="number" min="0" bind:value={rValues.keep_weekly} disabled={!rCustom} /></label>
+        <label class="field">{t('Last saves')} <input class="input" type="number" min="1" bind:value={rValues.keep_last} disabled={!rCustom} /></label>
+        <label class="field">{t('Daily')} <input class="input" type="number" min="0" bind:value={rValues.keep_daily} disabled={!rCustom} /></label>
+        <label class="field">{t('Weekly')} <input class="input" type="number" min="0" bind:value={rValues.keep_weekly} disabled={!rCustom} /></label>
       </div>
       <p class="faint small">
-        The current checkpoint, pinned ones and recent conflict copies are always kept. “Daily” keeps the newest checkpoint of
-        each of the last N days, “Weekly” of each of the last N weeks.
+        {t('The current checkpoint, pinned ones and recent conflict copies are always kept. “Daily” keeps the newest checkpoint of each of the last N days, “Weekly” of each of the last N weeks.')}
       </p>
     </div>
     {#snippet footer()}
-      <Button variant="ghost" onclick={() => (retentionOpen = false)}>Cancel</Button>
-      <Button variant="primary" onclick={saveRetention}>Save</Button>
+      <Button variant="ghost" onclick={() => (retentionOpen = false)}>{t('Cancel')}</Button>
+      <Button variant="primary" onclick={saveRetention}>{t('Save')}</Button>
     {/snippet}
   </Modal>
 {:else}
-  <div class="page"><p class="faint">Loading…</p></div>
+  <div class="page"><p class="faint">{t('Loading…')}</p></div>
 {/if}
 
 <style>

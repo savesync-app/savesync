@@ -1,14 +1,15 @@
 <script lang="ts">
   import { Activity, LibraryBig, LogOut, MonitorSmartphone, Settings } from '@lucide/svelte';
   import { api } from '../api';
+  import { t } from '../i18n.svelte';
   import { app, router } from '../state.svelte';
   import Logo from './Logo.svelte';
 
   const nav = $derived([
-    { href: '/', label: 'Library', icon: LibraryBig },
-    { href: '/activity', label: 'Activity', icon: Activity },
-    { href: '/devices', label: 'Devices', icon: MonitorSmartphone },
-    { href: '/settings', label: 'Settings', icon: Settings },
+    { href: '/', label: t('Library'), icon: LibraryBig },
+    { href: '/activity', label: t('Activity'), icon: Activity },
+    { href: '/devices', label: t('Devices'), icon: MonitorSmartphone },
+    { href: '/settings', label: t('Settings'), icon: Settings },
   ]);
 
   function active(href: string) {
@@ -40,7 +41,7 @@
   </nav>
 
   <div class="foot">
-    <button class="logout" onclick={logout}><LogOut size={16} /> Sign out</button>
+    <button class="logout" onclick={logout}><LogOut size={16} /> {t('Sign out')}</button>
     {#if app.info}<div class="version">v{app.info.version}</div>{/if}
   </div>
 </aside>

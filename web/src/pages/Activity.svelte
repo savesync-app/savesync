@@ -15,6 +15,7 @@
   import { api } from '../lib/api';
   import Empty from '../lib/components/Empty.svelte';
   import { dayLabel, timeAgo } from '../lib/format';
+  import { msg, t } from '../lib/i18n.svelte';
   import { app } from '../lib/state.svelte';
   import type { Activity } from '../lib/types';
 
@@ -51,13 +52,13 @@
 <div class="page">
   <div class="page-head">
     <div>
-      <h1>Activity</h1>
-      <p class="sub">Every upload, download, conflict and restore across your devices.</p>
+      <h1>{t('Activity')}</h1>
+      <p class="sub">{t('Every upload, download, conflict and restore across your devices.')}</p>
     </div>
   </div>
 
   {#if items && items.length === 0}
-    <Empty icon={ActivityIcon} title="Nothing happened yet" text="As soon as a device syncs, you will see it here." />
+    <Empty icon={ActivityIcon} title={t('Nothing happened yet')} text={t('As soon as a device syncs, you will see it here.')} />
   {/if}
 
   {#each groups as g (g.day)}
@@ -71,7 +72,7 @@
             <div class="grow">
               <div>
                 {#if a.game_title && a.game_id}<a href="#/game/{a.game_id}"><strong>{a.game_title}</strong></a>&nbsp;·{/if}
-                {a.message}
+                {msg(a.message)}
               </div>
             </div>
             <span class="faint small when" title={new Date(a.at).toLocaleString()}>{timeAgo(a.at)}</span>

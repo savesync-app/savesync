@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../i18n.svelte';
   import type { Snippet } from 'svelte';
   import { X } from '@lucide/svelte';
 
@@ -28,7 +29,7 @@
           <h2>{title}</h2>
           {#if subtitle}<p class="muted small">{subtitle}</p>{/if}
         </div>
-        <button class="close" aria-label="Close" onclick={onclose}><X size={18} /></button>
+        <button class="close" aria-label={t('Close')} onclick={onclose}><X size={18} /></button>
       </header>
       <div class="body">{@render children()}</div>
       {#if footer}<footer>{@render footer()}</footer>{/if}

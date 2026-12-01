@@ -2,6 +2,7 @@
   // First run (choose password) and sign in.
   import { ArrowRight, Check } from '@lucide/svelte';
   import { api } from '../lib/api';
+  import { msg, t } from '../lib/i18n.svelte';
   import Button from '../lib/components/Button.svelte';
   import Logo from '../lib/components/Logo.svelte';
   import { errorMessage } from '../lib/format';
@@ -20,8 +21,8 @@
     busy = true;
     try {
       if (mode === 'setup') {
-        if (password.length < 6) throw new Error('Use at least 6 characters.');
-        if (password !== password2) throw new Error('The passwords do not match.');
+        if (password.length < 6) throw new Error(t('Use at least 6 characters.'));
+        if (password !== password2) throw new Error(t('The passwords do not match.'));
         await api.setup(password, serverName.trim());
         location.reload();
       } else if (mode === 'login') {
@@ -35,11 +36,11 @@
     }
   }
 
-  const titles = {
-    setup: ['Welcome to SaveSync', 'Choose a password for the web console. Devices pair with a short code later.'],
-    login: ['Sign in', 'Enter the admin password of this SaveSync server.'],
-    unreachable: ['Server not reachable', 'The SaveSync server did not answer. Is the container running?'],
-  } as const;
+  const titles = $derived({
+    setup: [t('Welcome to SaveSync'), t('Choose a password for the web console. Devices pair with a short code later.')],
+    login: [t('Sign in'), t('Sign in to the web console of this SaveSync server.')],
+    unreachable: [t('Server not reachable'), t('The SaveSync server did not answer. Is the container running?')],
+  });
 </script>
 
 <div class="welcome">
@@ -50,9 +51,9 @@
     <p class="muted">{titles[mode][1]}</p>
 
     {#if mode === 'setup'}
-      <label class="field">Server name <input class="input" placeholder="SaveSync" bind:value={serverName} /></label>
-      <label class="field">Password <input class="input" type="password" autocomplete="new-password" bind:value={password} required /></label>
-      <label class="field">Repeat password <input class="input" type="password" autocomplete="new-password" bind:value={password2} required /></label>
+      <label class="field">{t('Server name')} <input class="input" placeholder="SaveSync" bind:value={serverName} /></label>
+      <label class="field">{t('Password')} <input class="input" type="password" autocomplete="new-password" bind:value={password} required /></label>
+      <label class="field">{t('Repeat password')} <input class="input" type="password" autocomplete="new-password" bind:value={password2} required /></label>
     {:else if mode === 'login'}
       <!-- svelte-ignore a11y_autofocus -->
       <label class="field">Password <input class="input" type="password" autocomplete="current-password" bind:value={password} required autofocus /></label>
@@ -61,10 +62,10 @@
     {#if error}<p class="error">{error}</p>{/if}
 
     {#if mode === 'unreachable'}
-      <Button variant="primary" size="lg" full onclick={() => location.reload()}>Try again</Button>
+      <Button variant="primary" size="lg" full onclick={() => location.reload()}>{t('Try again')}</Button>
     {:else}
       <Button variant="primary" size="lg" type="submit" full loading={busy} icon={mode === 'setup' ? Check : ArrowRight}>
-        {mode === 'setup' ? 'Create & continue' : 'Sign in'}
+        {mode === 'setup' ? t('Create & continue') : t('Sign in')}
       </Button>
     {/if}
 

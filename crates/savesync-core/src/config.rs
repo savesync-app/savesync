@@ -25,6 +25,9 @@ pub struct AgentConfig {
     pub watch: bool,
     #[serde(default)]
     pub paused: bool,
+    /// The apps' language (`de`, `en`, …). None: the system's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     /// Per-source override of the sync mode, keyed by the source id.
     #[serde(default)]
     pub source_modes: BTreeMap<String, SyncMode>,

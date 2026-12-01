@@ -4,7 +4,8 @@
   import Empty from '../lib/components/Empty.svelte';
   import GameCard from '../lib/components/GameCard.svelte';
   import Segmented from '../lib/components/Segmented.svelte';
-  import { bytes, plural, system } from '../lib/format';
+  import { bytes, system } from '../lib/format';
+  import { t, tn } from '../lib/i18n.svelte';
   import { app } from '../lib/state.svelte';
 
   let query = $state('');
@@ -28,23 +29,23 @@
 <div class="page">
   <div class="page-head">
     <div>
-      <h1>Library</h1>
+      <h1>{t('Library')}</h1>
       <p class="sub">
-        {plural(app.games.length, 'game')} · {bytes(total)} of saves{#if deviceCount}&nbsp;· {plural(deviceCount, 'device')}{/if}
+        {tn(app.games.length, '{n} game', '{n} games')} · {t('{size} of saves', { size: bytes(total) })}{#if deviceCount}&nbsp;· {tn(deviceCount, '{n} device', '{n} devices')}{/if}
       </p>
     </div>
     <div class="row wrap tools">
       <label class="search">
         <Search size={16} />
-        <input class="input" placeholder="Search games" bind:value={query} />
+        <input class="input" placeholder={t('Search games')} bind:value={query} />
       </label>
       <Segmented
         value={sort}
         onchange={(v) => (sort = v)}
         options={[
-          { value: 'recent', label: 'Recent' },
-          { value: 'name', label: 'A–Z' },
-          { value: 'size', label: 'Size' },
+          { value: 'recent', label: t('Recent') },
+          { value: 'name', label: t('A–Z') },
+          { value: 'size', label: t('Size') },
         ]}
       />
     </div>
@@ -52,7 +53,7 @@
 
   {#if systems.length > 1}
     <div class="chips">
-      <button class:active={sys === 'all'} onclick={() => (sys = 'all')}>All <span>{app.games.length}</span></button>
+      <button class:active={sys === 'all'} onclick={() => (sys = 'all')}>{t('All')} <span>{app.games.length}</span></button>
       {#each systems as s (s)}
         <button class:active={sys === s} onclick={() => (sys = s)}>
           <i style="background:{system(s).color}"></i>{system(s).label}
@@ -69,13 +70,13 @@
   {:else if app.games.length === 0}
       <Empty
         icon={MonitorSmartphone}
-        title="Connect your first device"
-        text="Install the SaveSync app on your PC or the plugin on your Steam Deck. It finds your saves on its own and they show up here."
+        title={t('Connect your first device')}
+        text={t('Install the SaveSync app on your PC or the plugin on your Steam Deck. It finds your saves on its own and they show up here.')}
       >
-        <Button variant="primary" href="#/devices?add=1" icon={MonitorSmartphone}>Add a device</Button>
+        <Button variant="primary" href="#/devices?add=1" icon={MonitorSmartphone}>{t('Add a device')}</Button>
       </Empty>
   {:else if games.length === 0}
-    <p class="muted">No game matches “{query}”.</p>
+    <p class="muted">{t('No game matches “{query}”.', { query })}</p>
   {:else}
     <div class="grid">
       {#each games as game (game.id)}

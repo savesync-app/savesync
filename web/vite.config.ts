@@ -11,6 +11,8 @@ export default defineConfig({
     strictPort: true,
     // During development the API runs on the default server port.
     proxy: { '/api': 'http://127.0.0.1:7283' },
+    // The language files live in savesync-core, shared with the desktop app.
+    fs: { allow: ['..'] },
   },
   build: { target: 'es2022', chunkSizeWarningLimit: 900 },
 });

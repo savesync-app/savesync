@@ -75,7 +75,12 @@ pub fn prune_game(state: &Shared, game_id: &str) -> Result<usize> {
         db::snapshot_delete(&conn, game_id, id)?;
     }
     if !delete.is_empty() {
-        db::log(&conn, "prune", Some(game_id), None, &format!("Removed {} old checkpoint(s) (keeping the last {})", delete.len(), policy.keep_last))?;
+        let text = if delete.len() == 1 {
+            format!("Removed an old checkpoint (keeping the last {})", policy.keep_last)
+        } else {
+            format!("Removed {} old checkpoints (keeping the last {})", delete.len(), policy.keep_last)
+        };
+        db::log(&conn, "prune", Some(game_id), None, &text)?;
     }
     Ok(delete.len())
 }

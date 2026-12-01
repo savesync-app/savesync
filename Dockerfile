@@ -7,6 +7,8 @@ WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY web/ ./
+# The translations, shared with the desktop app.
+COPY crates/savesync-core/locales /src/crates/savesync-core/locales
 RUN npm run build
 
 # ---- server + CLI agent (static musl binaries) -------------------------------------------

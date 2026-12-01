@@ -1,31 +1,49 @@
+import { i18n, msg, t, tn } from './i18n.svelte';
 import type { SnapshotKind, SyncMode } from './types';
 
-// The UI is English; en-GB keeps 24h times and day-month order.
-const LOCALE = 'en-GB';
-const rtf = new Intl.RelativeTimeFormat(LOCALE, { numeric: 'auto' });
-const dtf = new Intl.DateTimeFormat(LOCALE, { dateStyle: 'medium', timeStyle: 'short' });
-const df = new Intl.DateTimeFormat(LOCALE, { weekday: 'long', day: 'numeric', month: 'long' });
+// Dates in the language of the console (English: en-GB, with 24h times and day-month order).
+const locale = () => (i18n.lang === 'en' ? 'en-GB' : i18n.lang);
 
+/** "3 hours ago", same words as the desktop app. */
 export function timeAgo(ms: number | null | undefined, now = Date.now()): string {
-  if (!ms) return 'never';
-  const s = Math.round((ms - now) / 1000);
+  if (!ms) return t('never');
+  const s = Math.round((now - ms) / 1000);
   const abs = Math.abs(s);
-  if (abs < 45) return 'just now';
-  if (abs < 3600) return rtf.format(Math.round(s / 60), 'minute');
-  if (abs < 86400) return rtf.format(Math.round(s / 3600), 'hour');
-  if (abs < 86400 * 30) return rtf.format(Math.round(s / 86400), 'day');
-  if (abs < 86400 * 365) return rtf.format(Math.round(s / (86400 * 30)), 'month');
-  return rtf.format(Math.round(s / (86400 * 365)), 'year');
+  if (abs < 45) return t('just now');
+  const [n, unit] =
+    abs < 3600
+      ? [Math.round(abs / 60), 0]
+      : abs < 86400
+        ? [Math.round(abs / 3600), 1]
+        : abs < 86400 * 30
+          ? [Math.round(abs / 86400), 2]
+          : abs < 86400 * 365
+            ? [Math.floor(abs / (86400 * 30)), 3]
+            : [Math.floor(abs / (86400 * 365)), 4];
+  const v = Math.max(1, n);
+  if (s >= 0) {
+    if (unit === 0) return tn(v, '{n} minute ago', '{n} minutes ago');
+    if (unit === 1) return tn(v, '{n} hour ago', '{n} hours ago');
+    if (unit === 2) return tn(v, '{n} day ago', '{n} days ago');
+    if (unit === 3) return tn(v, '{n} month ago', '{n} months ago');
+    return tn(v, '{n} year ago', '{n} years ago');
+  }
+  if (unit === 0) return tn(v, 'in {n} minute', 'in {n} minutes');
+  if (unit === 1) return tn(v, 'in {n} hour', 'in {n} hours');
+  if (unit === 2) return tn(v, 'in {n} day', 'in {n} days');
+  if (unit === 3) return tn(v, 'in {n} month', 'in {n} months');
+  return tn(v, 'in {n} year', 'in {n} years');
 }
 
-export const dateTime = (ms: number) => dtf.format(new Date(ms));
+export const dateTime = (ms: number) =>
+  new Intl.DateTimeFormat(locale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(ms));
 export const dayLabel = (ms: number) => {
   const d = new Date(ms);
   const today = new Date();
   const yesterday = new Date(Date.now() - 86400000);
-  if (d.toDateString() === today.toDateString()) return 'Today';
-  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
-  return df.format(d);
+  if (d.toDateString() === today.toDateString()) return t('Today');
+  if (d.toDateString() === yesterday.toDateString()) return t('Yesterday');
+  return new Intl.DateTimeFormat(locale(), { weekday: 'long', day: 'numeric', month: 'long' }).format(d);
 };
 
 export function bytes(n: number): string {
@@ -37,10 +55,9 @@ export function bytes(n: number): string {
     v /= 1024;
     i++;
   }
-  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
+  const digits = v < 10 ? 1 : 0;
+  return `${new Intl.NumberFormat(locale(), { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(v)} ${units[i]}`;
 }
-
-export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 const SYSTEMS: Record<string, { label: string; short: string; color: string }> = {
   pc: { label: 'PC', short: 'PC', color: '#60a5fa' },
@@ -68,20 +85,21 @@ const SYSTEMS: Record<string, { label: string; short: string; color: string }> =
 
 export const system = (s: string) => SYSTEMS[s] ?? { label: s.toUpperCase(), short: s.toUpperCase(), color: '#94a3b8' };
 
-export const kindLabel: Record<SnapshotKind, string> = {
-  auto: 'Auto',
-  manual: 'Manual',
-  restore: 'Restored',
-  conflict: 'Conflict copy',
-  import: 'Imported',
-};
+export function kindLabel(k: SnapshotKind): string {
+  return { auto: t('Auto'), manual: t('Manual'), restore: t('Restored'), conflict: t('Conflict copy'), import: t('Imported') }[k];
+}
 
-export const modeLabel: Record<SyncMode, string> = { sync: 'Sync', backup: 'Backup only', off: 'Off' };
-export const modeHelp: Record<SyncMode, string> = {
-  sync: 'Uploads new saves and downloads newer ones from your other devices.',
-  backup: 'Only uploads (versioned backup). Good for games Steam Cloud already syncs.',
-  off: 'Ignored on this device.',
-};
+export function modeLabel(m: SyncMode): string {
+  return { sync: t('Sync'), backup: t('Backup only'), off: t('Off') }[m];
+}
+
+export function modeHelp(m: SyncMode): string {
+  return {
+    sync: t('Uploads new saves and downloads newer ones from your other devices.'),
+    backup: t('Only uploads (versioned backup). Good for games Steam Cloud already syncs.'),
+    off: t('Ignored on this device.'),
+  }[m];
+}
 
 export function platformLabel(p: string) {
   return { windows: 'Windows', linux: 'Linux', steamdeck: 'Steam Deck', macos: 'macOS' }[p] ?? p;
@@ -96,7 +114,7 @@ export function placeholderGradient(seed: string): string {
   return `linear-gradient(160deg, hsl(${a} 55% 32%) 0%, hsl(${b} 60% 18%) 100%)`;
 }
 
+/** An error to show: the server's English message in the console's language. */
 export function errorMessage(e: unknown): string {
-  if (e instanceof Error) return e.message;
-  return String(e);
+  return msg(e instanceof Error ? e.message : String(e));
 }

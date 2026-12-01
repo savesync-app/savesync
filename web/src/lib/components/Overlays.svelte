@@ -1,5 +1,6 @@
 <script lang="ts">
   import { CircleCheck, CircleAlert, Info, TriangleAlert, X } from '@lucide/svelte';
+  import { t } from '../i18n.svelte';
   import { app } from '../state.svelte';
   import Button from './Button.svelte';
   import Modal from './Modal.svelte';
@@ -13,21 +14,21 @@
 </script>
 
 <div class="toasts" aria-live="polite">
-  {#each app.toasts as t (t.id)}
-    {@const Icon = icons[t.kind]}
-    <div class="toast {t.kind} fade-up">
+  {#each app.toasts as toast (toast.id)}
+    {@const Icon = icons[toast.kind]}
+    <div class="toast {toast.kind} fade-up">
       <Icon size={18} />
-      <span class="grow">{t.message}</span>
-      {#if t.action}
+      <span class="grow">{toast.message}</span>
+      {#if toast.action}
         <button
           class="action"
           onclick={() => {
-            t.action?.run();
-            app.dismiss(t.id);
-          }}>{t.action.label}</button
+            toast.action?.run();
+            app.dismiss(toast.id);
+          }}>{toast.action.label}</button
         >
       {/if}
-      <button class="x" aria-label="Dismiss" onclick={() => app.dismiss(t.id)}><X size={14} /></button>
+      <button class="x" aria-label={t('Dismiss')} onclick={() => app.dismiss(toast.id)}><X size={14} /></button>
     </div>
   {/each}
 </div>
@@ -35,9 +36,9 @@
 <Modal open={!!app.confirmState} title={app.confirmState?.title ?? ''} width={420} onclose={() => answer(false)}>
   <p class="muted">{app.confirmState?.message}</p>
   {#snippet footer()}
-    <Button variant="ghost" onclick={() => answer(false)}>Cancel</Button>
+    <Button variant="ghost" onclick={() => answer(false)}>{t('Cancel')}</Button>
     <Button variant={app.confirmState?.danger ? 'danger' : 'primary'} onclick={() => answer(true)}
-      >{app.confirmState?.confirm ?? 'Confirm'}</Button
+      >{app.confirmState?.confirm ?? t('Confirm')}</Button
     >
   {/snippet}
 </Modal>
