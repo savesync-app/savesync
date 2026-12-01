@@ -1,8 +1,11 @@
 // The web console's API client: fetch() against the same origin with the admin session cookie.
 import type {
   Activity,
+  AuthMethods,
   Device,
   Game,
+  OidcBody,
+  OidcView,
   PairingCode,
   Retention,
   ServerInfo,
@@ -99,4 +102,11 @@ export const api = {
   steamCancel: () => request<SteamStatus>('DELETE', '/steam/connect'),
   steamCheck: () => request<SteamStatus>('POST', '/steam/check', {}),
   steamDisconnect: () => request<SteamStatus>('DELETE', '/steam'),
+
+  authMethods: () => request<AuthMethods>('GET', '/auth/methods'),
+  /** The address that starts a sign-in with the provider, back to `returnTo` afterwards. */
+  oidcStartUrl: (returnTo = '/') => `./api/auth/oidc/start?return_to=${encodeURIComponent(returnTo)}`,
+  oidc: () => request<OidcView>('GET', '/oidc'),
+  saveOidc: (b: OidcBody) => request<OidcView>('PUT', '/oidc', b),
+  removeOidc: () => request<OidcView>('DELETE', '/oidc'),
 };

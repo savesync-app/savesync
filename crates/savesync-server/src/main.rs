@@ -8,6 +8,7 @@ mod db;
 mod error;
 mod maintenance;
 mod meta;
+mod oidc;
 mod public;
 mod retention;
 mod state;

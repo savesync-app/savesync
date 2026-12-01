@@ -126,3 +126,35 @@ export interface PairingCode {
   code: string;
   expires_at: number;
 }
+
+/** How the web console can be signed in to (public). */
+export interface AuthMethods {
+  password: boolean;
+  oidc: { name: string } | null;
+}
+
+/** Settings → Sign-in: an OpenID Connect provider such as Pocket ID. */
+export interface OidcView {
+  name: string;
+  issuer: string;
+  client_id: string;
+  secret_set: boolean;
+  allowed: string[];
+  password_login: boolean;
+  /** Set in docker-compose.yml, so the console only shows it. */
+  from_env: boolean;
+  /** What to enter at the provider as the callback URL. */
+  callback_url: string;
+  /** Someone signed in with it since the server started. */
+  worked: boolean;
+}
+
+export interface OidcBody {
+  name: string;
+  issuer: string;
+  client_id: string;
+  client_secret: string;
+  clear_secret?: boolean;
+  allowed: string[];
+  password_login: boolean;
+}

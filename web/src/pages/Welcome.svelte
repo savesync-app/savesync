@@ -1,8 +1,9 @@
 <script lang="ts">
   // First run (choose password) and sign in.
-  import { ArrowRight, Check } from '@lucide/svelte';
+  import { ArrowRight, Check, KeyRound } from '@lucide/svelte';
   import { api } from '../lib/api';
   import { msg, t } from '../lib/i18n.svelte';
+  import type { AuthMethods } from '../lib/types';
   import Button from '../lib/components/Button.svelte';
   import Logo from '../lib/components/Logo.svelte';
   import { errorMessage } from '../lib/format';
@@ -14,6 +15,20 @@
   let serverName = $state('');
   let error = $state<string | null>(null);
   let busy = $state(false);
+  let methods = $state<AuthMethods | null>(null);
+
+  $effect(() => {
+    if (mode !== 'login') return;
+    api.authMethods().then((m) => (methods = m)).catch(() => (methods = { password: true, oidc: null }));
+    // Back from the provider with an error: show it once, then clean the address bar.
+    const params = new URLSearchParams(location.search);
+    const sso = params.get('sso_error');
+    if (sso) {
+      error = msg(sso);
+      history.replaceState(null, '', location.pathname + location.hash);
+    }
+  });
+  const passwordOn = $derived(!methods || methods.password);
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -55,14 +70,24 @@
       <label class="field">{t('Password')} <input class="input" type="password" autocomplete="new-password" bind:value={password} required /></label>
       <label class="field">{t('Repeat password')} <input class="input" type="password" autocomplete="new-password" bind:value={password2} required /></label>
     {:else if mode === 'login'}
-      <!-- svelte-ignore a11y_autofocus -->
-      <label class="field">Password <input class="input" type="password" autocomplete="current-password" bind:value={password} required autofocus /></label>
+      {#if methods?.oidc}
+        <Button variant={passwordOn ? 'secondary' : 'primary'} size="lg" full icon={KeyRound} href={api.oidcStartUrl('/')}>
+          {t('Sign in with {provider}', { provider: methods.oidc.name })}
+        </Button>
+        {#if passwordOn}<div class="or"><span>{t('or with the password')}</span></div>{/if}
+      {/if}
+      {#if passwordOn}
+        <!-- svelte-ignore a11y_autofocus -->
+        <label class="field">{t('Password')} <input class="input" type="password" autocomplete="current-password" bind:value={password} required autofocus={!methods?.oidc} /></label>
+      {/if}
     {/if}
 
     {#if error}<p class="error">{error}</p>{/if}
 
     {#if mode === 'unreachable'}
       <Button variant="primary" size="lg" full onclick={() => location.reload()}>{t('Try again')}</Button>
+    {:else if mode === 'login' && !passwordOn}
+      <!-- Only the provider: its button above signs in. -->
     {:else}
       <Button variant="primary" size="lg" type="submit" full loading={busy} icon={mode === 'setup' ? Check : ArrowRight}>
         {mode === 'setup' ? t('Create & continue') : t('Sign in')}
@@ -116,6 +141,20 @@
   }
   .panel > p {
     margin-top: -8px;
+  }
+  .or {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: var(--text-3, var(--text-2));
+    font-size: 13px;
+  }
+  .or::before,
+  .or::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border);
   }
   .error {
     color: var(--danger);

@@ -91,6 +91,7 @@ pub struct AppState {
     /// Game ids whose head changed (retention + mirror).
     pub changed_tx: mpsc::UnboundedSender<String>,
     pub steam: crate::steam::Steam,
+    pub oidc: crate::oidc::Oidc,
 }
 
 pub type Shared = Arc<AppState>;
@@ -117,6 +118,7 @@ impl AppState {
             meta_tx,
             changed_tx,
             steam,
+            oidc: Default::default(),
         });
         Ok((state, meta_rx, changed_rx))
     }

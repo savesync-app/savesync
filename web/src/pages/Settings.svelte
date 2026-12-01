@@ -2,6 +2,7 @@
   import { Database, FolderTree, HardDrive, KeyRound, Scissors } from '@lucide/svelte';
   import { api } from '../lib/api';
   import Button from '../lib/components/Button.svelte';
+  import SignIn from '../lib/components/SignIn.svelte';
   import SteamCloud from '../lib/components/SteamCloud.svelte';
   import Toggle from '../lib/components/Toggle.svelte';
   import { bytes } from '../lib/format';
@@ -124,6 +125,7 @@
   {/if}
 
   {#if app.isAdmin}
+    <SignIn />
     <section class="card card-pad stack">
       <h2>{t('Admin password')}</h2>
       <div class="nums two">

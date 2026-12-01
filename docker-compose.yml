@@ -37,3 +37,13 @@ services:
       # Behind a reverse proxy (optional, it usually works without):
       # SAVESYNC_PUBLIC_URL: https://saves.example.com   # the address people use
       # SAVESYNC_BASE_PATH: /savesync                     # when the proxy keeps a path
+      #
+      # Sign in with Pocket ID or another OpenID Connect provider. Easier in the web console
+      # (Settings → Sign-in); set here, the console only shows it.
+      # SAVESYNC_OIDC_NAME: Felo ID                       # the button says "Sign in with Felo ID"
+      # SAVESYNC_OIDC_ISSUER: https://id.example.com
+      # SAVESYNC_OIDC_CLIENT_ID: ...
+      # SAVESYNC_OIDC_CLIENT_SECRET: ...
+      # SAVESYNC_OIDC_ALLOWED: gamers, me@example.com     # emails, user names or groups
+      # SAVESYNC_OIDC_PASSWORD_LOGIN: "false"             # only the provider, no password
+      # SAVESYNC_PASSWORD_LOGIN: "true"                   # the password again, e.g. provider down

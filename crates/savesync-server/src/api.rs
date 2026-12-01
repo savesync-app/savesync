@@ -47,6 +47,7 @@ pub fn router(state: Shared) -> Router {
         .route("/steam", get(steam_status).delete(steam_disconnect))
         .route("/steam/connect", post(steam_connect).delete(steam_cancel))
         .route("/steam/check", post(steam_check))
+        .merge(crate::oidc::routes())
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(state)
 }
@@ -110,6 +111,10 @@ async fn setup(State(s): State<Shared>, headers: HeaderMap, Json(b): Json<Passwo
 }
 
 async fn login(State(s): State<Shared>, headers: HeaderMap, Json(b): Json<PasswordBody>) -> AppResult<Response> {
+    if !crate::oidc::password_allowed(&s) {
+        let name = crate::oidc::config(&s).map(|c| c.name).unwrap_or_default();
+        return Err(AppError::Forbidden(format!("the password is turned off, sign in with {name}")));
+    }
     if !auth::verify_password(&s, &b.password) {
         tokio::time::sleep(std::time::Duration::from_millis(700)).await;
         return Err(AppError::Forbidden("wrong password".into()));
@@ -164,7 +169,7 @@ async fn pair(State(s): State<Shared>, Json(req): Json<PairRequest>) -> AppResul
             let code: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
             db::pairing_code_consume(&s.db(), &code)?
         }
-        (None, Some(pw)) => auth::verify_password(&s, pw),
+        (None, Some(pw)) => crate::oidc::password_allowed(&s) && auth::verify_password(&s, pw),
         _ => false,
     };
     if !ok {
