@@ -672,6 +672,13 @@ impl Engine {
                     .report("download", Some(&game.id), &format!("{} downloaded the latest save ({})", cfg.device_name, src.label))
                     .await;
                 status.state = SourceState::Downloaded;
+                // A save that was just created here (e.g. an Eden save placed into Citron on this
+                // device) now exists, so the server should list this device for the game right away.
+                if !registered {
+                    if let Ok(g) = client.resolve(&ResolveRequest { identity: src.identity.clone(), source: report.clone() }).await {
+                        return Ok(Some(g));
+                    }
+                }
                 Ok(changed_game)
             }
             Action::Conflict => {
