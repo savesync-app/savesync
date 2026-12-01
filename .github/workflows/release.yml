@@ -1,5 +1,5 @@
 # Builds what this repository ships:
-#   - the server image (ghcr.io/savesync-app/savesync, amd64 + arm64)
+#   - the server image (ghcr.io/savesync-app/savesync, amd64 + arm64; `latest` = main)
 #   - the CLI agent `savesync` for Linux, Windows and macOS
 # Runs on every push to main (artifacts) and on version tags (GitHub release).
 # The desktop app and the Steam Deck plugin are built in their own repositories
@@ -29,15 +29,62 @@ jobs:
       - run: npm ci && npm run check && npm run build
         working-directory: web
 
+  # Each architecture builds on a native runner (Rust under QEMU takes hours), pushes by digest,
+  # and server-manifest joins them into one multi-arch tag.
   server-image:
     needs: test
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/${{ github.repository_owner }}/savesync,push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          cache-from: type=gha,scope=server-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=server-${{ matrix.arch }}
+      - if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          digest="${{ steps.build.outputs.digest }}"
+          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          retention-days: 1
+
+  server-manifest:
+    if: github.event_name != 'pull_request'
+    needs: server-image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: image-digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -46,18 +93,18 @@ jobs:
         id: meta
         with:
           images: ghcr.io/${{ github.repository_owner }}/savesync
+          # `latest` follows main (what docker-compose.yml pulls), releases also get their version.
           tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=branch
             type=semver,pattern={{version}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+            type=semver,pattern={{major}}.{{minor}}
+      - working-directory: ${{ runner.temp }}/digests
+        run: |
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf 'ghcr.io/${{ github.repository_owner }}/savesync@sha256:%s ' *)
+          docker buildx imagetools inspect ghcr.io/${{ github.repository_owner }}/savesync:${{ steps.meta.outputs.version }}
 
   agent:
     needs: test
@@ -68,7 +115,7 @@ jobs:
           - os: windows-latest
             artifact: savesync-cli-windows-x64
             path: target/release/savesync.exe
-          - os: macos-14
+          - os: macos-latest
             artifact: savesync-cli-macos-arm64
             path: target/release/savesync
     runs-on: ${{ matrix.os }}
@@ -97,11 +144,11 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [server-image, agent, agent-linux]
+    needs: [server-manifest, agent, agent-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
-        with: { path: artifacts }
+        with: { path: artifacts, pattern: savesync-cli-* }
       - run: |
           mkdir out
           for d in artifacts/*; do (cd "$d" && zip -qr "../../out/$(basename "$d").zip" .); done
