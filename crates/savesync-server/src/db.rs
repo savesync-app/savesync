@@ -550,7 +550,7 @@ pub fn log(c: &Connection, kind: &str, game: Option<&str>, device: Option<&str>,
 pub fn activity(c: &Connection, limit: u32, game: Option<&str>) -> Result<Vec<Activity>> {
     let mut st = c.prepare(
         "SELECT a.id, a.at, a.kind, a.game_id, g.title, a.device_name, a.message FROM activity a LEFT JOIN games g ON g.id = a.game_id
-         WHERE ?2 IS NULL OR a.game_id = ?2 ORDER BY a.id DESC LIMIT ?1",
+         WHERE ?2 IS NULL OR a.game_id = ?2 ORDER BY a.at DESC, a.id DESC LIMIT ?1",
     )?;
     let rows = st
         .query_map(params![limit, game], |r| {

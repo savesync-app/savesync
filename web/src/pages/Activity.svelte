@@ -37,15 +37,14 @@
     delete: Trash2,
   };
 
+  // One group per day, also when entries come out of order (a clock that was off).
   const groups = $derived.by(() => {
-    const out: { day: string; items: Activity[] }[] = [];
+    const byDay = new Map<string, Activity[]>();
     for (const a of items ?? []) {
       const day = dayLabel(a.at);
-      const last = out[out.length - 1];
-      if (last?.day === day) last.items.push(a);
-      else out.push({ day, items: [a] });
+      byDay.set(day, [...(byDay.get(day) ?? []), a]);
     }
-    return out;
+    return [...byDay].map(([day, items]) => ({ day, items }));
   });
 </script>
 
