@@ -82,6 +82,17 @@ fn find_installs(ctx: &ScanContext) -> Vec<EmuInstall> {
         push("ryujinx", "Ryujinx", b, true, &mut out);
     }
 
+    // Set up by EmuDeck, maybe on an SD card or another drive.
+    if let Some(deck) = &ctx.emudeck {
+        for (name, base, ryujinx) in deck.switch_bases() {
+            match YUZU_FAMILY.iter().find(|(_, _, dir)| *dir == name) {
+                Some((kind, label, _)) => push(kind, label, base, false, &mut out),
+                None if ryujinx => push("ryujinx", "Ryujinx", base, true, &mut out),
+                None => {}
+            }
+        }
+    }
+
     for extra in &ctx.config.emulator_dirs {
         push("yuzu-compatible", "Switch emulator", extra.clone(), false, &mut out);
         push("ryujinx", "Ryujinx", extra.clone(), true, &mut out);

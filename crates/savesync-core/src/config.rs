@@ -47,7 +47,7 @@ pub struct AgentConfig {
     /// Extra RetroArch `saves` folders.
     #[serde(default)]
     pub retroarch_dirs: Vec<PathBuf>,
-    /// Adapters to skip entirely (`steam`, `switch`, `pc`, `recomp`, `retroarch`).
+    /// Adapters to skip entirely (`steam`, `switch`, `pc`, `recomp`, `retroarch`, `emudeck`).
     #[serde(default)]
     pub disabled_adapters: Vec<String>,
 }

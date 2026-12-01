@@ -133,6 +133,7 @@ or download it as a ZIP.
 | Repacks | Hydra, AnkerGames, Heroic, Lutris, Bottles, Wine, non-Steam games on the Deck |
 | Recomps | Zelda 64: Recompiled, Unleashed Recompiled, and more in [recomps.toml](crates/savesync-core/src/adapters/recomps.toml) |
 | RetroArch | Save RAM, also when sorted by core |
+| EmuDeck | Its emulators on SteamOS and Windows, also on an SD card: DuckStation, PCSX2, PPSSPP, RPCS3, Vita3K, shadPS4, Dolphin, Azahar, Xenia, melonDS, mGBA and more, with its Switch emulators and RetroArch |
 | Anything else | Add a folder in the app |
 
 Where PC games keep their saves comes from the

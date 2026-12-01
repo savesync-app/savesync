@@ -14,6 +14,8 @@ const SAVE_EXTS: &[&str] = &["srm", "sav", "sra", "eep", "fla", "mpk", "dsv", "m
 fn save_dirs(ctx: &ScanContext) -> Vec<PathBuf> {
     let home = &ctx.home;
     let mut v = ctx.config.retroarch_dirs.clone();
+    // Set up by EmuDeck, maybe on an SD card or another drive.
+    v.extend(ctx.emudeck.as_ref().and_then(|d| d.retroarch_saves()));
     if let Some(c) = dirs::config_dir() {
         v.push(c.join("retroarch/saves"));
         v.push(c.join("RetroArch/saves"));

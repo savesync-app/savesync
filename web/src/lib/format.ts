@@ -77,6 +77,8 @@ const SYSTEMS: Record<string, { label: string; short: string; color: string }> =
   ps2: { label: 'PlayStation 2', short: 'PS2', color: '#3b82f6' },
   ps3: { label: 'PlayStation 3', short: 'PS3', color: '#6366f1' },
   psp: { label: 'PSP', short: 'PSP', color: '#a1a1aa' },
+  vita: { label: 'PS Vita', short: 'Vita', color: '#22d3ee' },
+  ps4: { label: 'PlayStation 4', short: 'PS4', color: '#2563eb' },
   md: { label: 'Mega Drive', short: 'MD', color: '#38bdf8' },
   dc: { label: 'Dreamcast', short: 'DC', color: '#fb923c' },
   saturn: { label: 'Saturn', short: 'Saturn', color: '#cbd5e1' },

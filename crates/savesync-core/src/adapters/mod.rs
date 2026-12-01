@@ -7,8 +7,10 @@
 //! | `pc`        | Hydra / AnkerGames / any Windows game (native or Wine) via Ludusavi, Steam emulator saves |
 //! | `recomp`    | Recompiled ports (Zelda 64: Recompiled, Unleashed Recompiled, …)       |
 //! | `retroarch` | RetroArch save RAM                                                     |
+//! | `emudeck`   | EmuDeck's emulators (DuckStation, PCSX2, PPSSPP, RPCS3, Dolphin, …); hands its Switch emulators and RetroArch to their adapters |
 //! | `custom`    | folders the user added by hand                                         |
 
+pub mod emudeck;
 pub mod pc;
 pub mod recomp;
 pub mod retroarch;
@@ -63,13 +65,14 @@ impl DetectedSource {
 /// Existing folders behind the fixed part of a source's patterns (never a bare root such as AppData).
 pub fn static_dirs(src: &DetectedSource) -> Vec<PathBuf> {
     const WHOLE_ROOT: &[&str] = &["<save>", "<deviceSave>", "<steamRemote>", "<recomp>", "<custom>", "<retroarch>"];
+    let whole_root = |t: &str| WHOLE_ROOT.contains(&t) || emudeck::tokens().any(|e| e == t);
     let mut out = Vec::new();
     let mut resolver = fsglob::CiResolver::new(src.case_insensitive);
     for p in &src.patterns {
         let Some((token, rest)) = fsglob::split_token(p) else { continue };
         let Some(base) = src.roots.get(token) else { continue };
         let comps: Vec<&str> = rest.split('/').filter(|c| !c.is_empty()).take_while(|c| !fsglob::has_glob(c)).collect();
-        if comps.is_empty() && !WHOLE_ROOT.contains(&token) {
+        if comps.is_empty() && !whole_root(token) {
             continue;
         }
         if let Some(dir) = resolver.resolve(base, &comps) {
@@ -99,13 +102,16 @@ pub struct ScanContext<'a> {
     pub steam: Vec<steam::SteamInstall>,
     /// Folders already covered by a more specific adapter; the generic PC scan skips them.
     pub claimed: Vec<PathBuf>,
+    /// EmuDeck's `Emulation/saves`, when it is set up here.
+    pub emudeck: Option<emudeck::EmuDeck>,
 }
 
 impl<'a> ScanContext<'a> {
     pub fn new(config: &'a AgentConfig, index: Option<&'a LudusaviIndex>) -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let steam = steam::find_installs(&home);
-        ScanContext { config, home, index: index.map(|i| i.lookup()), steam, claimed: Vec::new() }
+        let emudeck = emudeck::find(&home);
+        ScanContext { config, home, index: index.map(|i| i.lookup()), steam, claimed: Vec::new(), emudeck }
     }
 
     pub fn enabled(&self, adapter: &str) -> bool {
@@ -134,6 +140,9 @@ pub fn scan_all(config: &AgentConfig, index: Option<&LudusaviIndex>) -> Vec<Dete
     if ctx.enabled("retroarch") {
         out.extend(retroarch::scan(&ctx));
     }
+    if ctx.enabled("emudeck") {
+        out.extend(emudeck::scan(&ctx));
+    }
     out.extend(custom_sources(&ctx));
     if ctx.enabled("pc") {
         // Recomps and emulators are often in the Ludusavi manifest too; keep the specific source.
@@ -158,6 +167,7 @@ pub fn candidates(config: &AgentConfig, index: Option<&LudusaviIndex>, games: &[
         let found = (ctx.enabled("steam").then(|| steam::candidate(&ctx, game)).flatten())
             .or_else(|| ctx.enabled("switch").then(|| switch::candidate(&ctx, game)).flatten())
             .or_else(|| ctx.enabled("recomp").then(|| recomp::candidate(&ctx, game)).flatten())
+            .or_else(|| ctx.enabled("emudeck").then(|| emudeck::candidates(&ctx, game).into_iter().next()).flatten())
             .or_else(|| ctx.enabled("pc").then(|| pc::candidate(&ctx, game)).flatten());
         if let Some(mut src) = found {
             src.potential = true;

@@ -165,6 +165,8 @@ pub fn system_label(system: &str) -> &'static str {
         "ps2" => "PlayStation 2",
         "ps3" => "PlayStation 3",
         "psp" => "PSP",
+        "vita" => "PS Vita",
+        "ps4" => "PlayStation 4",
         "md" => "Mega Drive",
         "dc" => "Dreamcast",
         "saturn" => "Saturn",
