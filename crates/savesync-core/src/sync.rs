@@ -18,6 +18,7 @@
 use crate::adapters::{self, DetectedSource};
 use crate::client::{ApiError, Client};
 use crate::config::{normalize_server_url, platform, AgentConfig, AppPaths};
+use crate::convert::{self, SaveFormat};
 use crate::fsglob::{self, CiResolver, LocalFile, Matcher};
 use crate::ludusavi::LudusaviIndex;
 use crate::model::*;
@@ -149,6 +150,12 @@ pub struct Engine {
     sync_lock: tokio::sync::Mutex<()>,
     events: broadcast::Sender<EngineStatus>,
     watch_dirs: Mutex<Vec<std::path::PathBuf>>,
+}
+
+/// Saves converted from another format, by content hash: they are not on the server.
+#[derive(Default)]
+struct Converted {
+    blobs: HashMap<String, Vec<u8>>,
 }
 
 /// One local file with its content hash.
@@ -603,11 +610,27 @@ impl Engine {
             memory = SourceMemory::default();
         }
 
-        // The remote side: the files of the current checkpoint this source owns.
-        let head_detail = match &game.head {
-            Some(h) if memory.base_snapshot.as_deref() != Some(h.as_str()) => Some(client.snapshot(&game.id, h).await?),
+        // The remote side: the files of the current checkpoint this source owns. A source whose
+        // format SaveSync converts always looks at the checkpoint: another format may be newer.
+        let convertible = src.format.is_some();
+        let mut head_detail = match &game.head {
+            Some(h) if convertible || memory.base_snapshot.as_deref() != Some(h.as_str()) => Some(client.snapshot(&game.id, h).await?),
             _ => None,
         };
+        // The save in another format (a recomp's for an emulator, or the other way round), turned
+        // into this source's format when the checkpoint has none of its own yet.
+        let mut converted = Converted::default();
+        let mut other_formats = false;
+        if let (Some(fmt), Some(detail)) = (&src.format, head_detail.as_mut()) {
+            // Also the same format under another name (another device's ROM was named differently).
+            other_formats = detail.files.iter().any(|f| !matcher.is_match(&f.path) && convert::group_of(&f.path, f.size).is_some());
+            if other_formats && !detail.files.iter().any(|f| matcher.is_match(&f.path)) {
+                if let Some((entry, data)) = self.convert_for(client, src, fmt, detail, &matcher, &local).await? {
+                    converted.blobs.insert(entry.hash.clone(), data);
+                    detail.files.push(entry);
+                }
+            }
+        }
         let remote_digest = match (&game.head, &head_detail) {
             (None, _) => None,
             (Some(_), Some(d)) => Some(manifest_digest(d.files.iter().filter(|f| matcher.is_match(&f.path)))),
@@ -615,7 +638,8 @@ impl Engine {
         };
         let empty = manifest_digest([]);
         let remote_present = remote_digest.as_ref().is_some_and(|d| d != &empty);
-        let local_empty = local_entries.is_empty();
+        // An emulator's fresh, never-written save is no save: it must not replace the recomp's.
+        let local_empty = local_entries.is_empty() || (other_formats && self.local_is_blank(src, &local).await);
 
         if remote_present && remote_digest.as_deref() == Some(local_digest.as_str()) {
             self.remember(&src.id, &game.id, game.head.clone(), local_digest);
@@ -666,10 +690,11 @@ impl Engine {
                     Some(d) => d,
                     None => client.snapshot(&game.id, game.head.as_deref().unwrap_or_default()).await?,
                 };
-                let digest = self.download(client, src, &detail, &local, &matcher).await?;
+                let digest = self.download(client, src, &detail, &local, &matcher, &converted).await?;
                 self.remember(&src.id, &game.id, Some(detail.snapshot.id.clone()), digest);
+                let what = if converted.blobs.is_empty() { "the latest save" } else { "the latest save, converted" };
                 let _ = client
-                    .report("download", Some(&game.id), &format!("{} downloaded the latest save ({})", cfg.device_name, src.label))
+                    .report("download", Some(&game.id), &format!("{} downloaded {what} ({})", cfg.device_name, src.label))
                     .await;
                 status.state = SourceState::Downloaded;
                 // A save that was just created here (e.g. an Eden save placed into Citron on this
@@ -708,7 +733,7 @@ impl Engine {
                     let label = format!("Conflict: older save from {} (kept for safety)", cfg.device_name);
                     self.upload(client, src, &mut game, &local, &matcher, &report, SnapshotKind::Conflict, Some(label), false).await?;
                     if mode == SyncMode::Sync {
-                        let digest = self.download(client, src, &detail, &local, &matcher).await?;
+                        let digest = self.download(client, src, &detail, &local, &matcher, &converted).await?;
                         self.remember(&src.id, &game.id, Some(detail.snapshot.id.clone()), digest);
                     } else {
                         self.remember(&src.id, &game.id, None, local_digest);
@@ -721,6 +746,93 @@ impl Engine {
                 Ok(Some(game))
             }
         }
+    }
+
+    /// This source's own save file in its format: the group, the file and its content.
+    async fn own_save(fmt: &SaveFormat, local: &[Hashed]) -> Option<(convert::Group, Hashed, Vec<u8>)> {
+        let h = local
+            .iter()
+            .filter(|h| convert::group_of(&h.entry.path, h.entry.size).is_some_and(|g| fmt.same_family(g)))
+            .max_by_key(|h| h.entry.mtime)?
+            .clone();
+        let group = convert::group_of(&h.entry.path, h.entry.size)?;
+        let path = h.file.abs.clone();
+        let data = tokio::task::spawn_blocking(move || std::fs::read(path)).await.ok()?.ok()?;
+        Some((group, h, data))
+    }
+
+    /// True when this source's save was never written (all 0xFF or 0x00), or there is none.
+    async fn local_is_blank(&self, src: &DetectedSource, local: &[Hashed]) -> bool {
+        let Some(fmt) = &src.format else { return false };
+        match Self::own_save(fmt, local).await {
+            Some((group, _, data)) => convert::N64Save::decode(group, &data).is_none_or(|s| s.is_blank()),
+            None => true,
+        }
+    }
+
+    /// The newest save in another format in this checkpoint, converted to this source's format.
+    /// Returns its entry (as if it were in the checkpoint) and its content.
+    async fn convert_for(
+        &self,
+        client: &Client,
+        src: &DetectedSource,
+        fmt: &SaveFormat,
+        detail: &SnapshotDetail,
+        matcher: &Matcher,
+        local: &[Hashed],
+    ) -> Result<Option<(FileEntry, Vec<u8>)>> {
+        let Some((from, f)) = detail
+            .files
+            .iter()
+            .filter(|f| !matcher.is_match(&f.path))
+            .filter_map(|f| convert::group_of(&f.path, f.size).map(|g| (g, f)))
+            .max_by_key(|(_, f)| f.mtime)
+        else {
+            return Ok(None);
+        };
+        let data = client.get_blob(&f.hash).await?;
+        if blake3::hash(&data).to_hex().as_str() != f.hash {
+            return Err(anyhow!("corrupted download for {}", f.path));
+        }
+        let Some(save) = convert::N64Save::decode(from, &data).filter(|s| !s.is_blank()) else { return Ok(None) };
+        let own = Self::own_save(fmt, local).await;
+        let (path, out) = match fmt {
+            SaveFormat::N64Recomp { file, kind } => {
+                let Some(kind) = kind.or_else(|| save.kind()) else {
+                    tracing::warn!("{}: cannot tell which N64 save type the recomp uses", src.identity.title);
+                    return Ok(None);
+                };
+                let Some(out) = save.to_recomp(kind) else { return Ok(None) };
+                (format!("<recomp>/{file}.bin"), out)
+            }
+            // RetroArch's .srm also holds Controller Paks: only into one that is there already.
+            SaveFormat::N64Srm => {
+                let Some((_, h, base)) = own else { return Ok(None) };
+                let out = save.into_srm(&base).unwrap_or(base);
+                (h.entry.path.clone(), out)
+            }
+        };
+        let entry = FileEntry { path, size: out.len() as u64, hash: blake3::hash(&out).to_hex().to_string(), mtime: f.mtime };
+        Ok(Some((entry, out)))
+    }
+
+    /// Makes the other formats' files in `files` again from this source's save (`local`), so the
+    /// next checkpoint has the same save in every format. Their contents go up as new blobs.
+    async fn convert_others(&self, client: &Client, fmt: &SaveFormat, local: &[Hashed], files: &mut [FileEntry]) -> Result<()> {
+        let Some((from, own, data)) = Self::own_save(fmt, local).await else { return Ok(()) };
+        for f in files.iter_mut() {
+            let Some(to) = convert::group_of(&f.path, f.size) else { continue };
+            let base = client.get_blob(&f.hash).await?;
+            let Some(out) = convert::convert(from, &data, to, Some(&base)) else { continue };
+            let hash = blake3::hash(&out).to_hex().to_string();
+            let size = out.len() as u64;
+            if client.missing_blobs(vec![hash.clone()]).await?.contains(&hash) {
+                client.put_blob(&hash, out).await?;
+            }
+            tracing::info!("converted {} into {}", own.entry.path, f.path);
+            *f = FileEntry { path: f.path.clone(), size, hash, mtime: own.entry.mtime };
+        }
+        Ok(())
     }
 
     async fn collect_hashed(&self, src: &DetectedSource) -> Result<Vec<Hashed>> {
@@ -806,6 +918,10 @@ impl Engine {
                 Some(head) => client.snapshot(&game.id, head).await?.files.into_iter().filter(|f| !matcher.is_match(&f.path)).collect(),
                 None => Vec::new(),
             };
+            // The same save in other formats (a recomp's and an emulator's): made again from this one.
+            if let Some(fmt) = &src.format {
+                self.convert_others(client, fmt, local, &mut files).await?;
+            }
             files.extend(local.iter().map(|h| h.entry.clone()));
             let req = CreateSnapshotRequest {
                 parent: game.head.clone(),
@@ -833,7 +949,15 @@ impl Engine {
     }
 
     /// Writes the owned part of a checkpoint to disk. Returns the digest of what is now local.
-    async fn download(&self, client: &Client, src: &DetectedSource, detail: &SnapshotDetail, local: &[Hashed], matcher: &Matcher) -> Result<String> {
+    async fn download(
+        &self,
+        client: &Client,
+        src: &DetectedSource,
+        detail: &SnapshotDetail,
+        local: &[Hashed],
+        matcher: &Matcher,
+        converted: &Converted,
+    ) -> Result<String> {
         self.progress(Some(format!("Downloading {}", src.identity.title)));
         let wanted: Vec<FileEntry> = detail.files.iter().filter(|f| matcher.is_match(&f.path)).cloned().collect();
         let local_by_path: HashMap<&str, &Hashed> = local.iter().map(|h| (h.entry.path.as_str(), h)).collect();
@@ -849,7 +973,10 @@ impl Engine {
                 None => fsglob::to_local(&src.roots, &f.path, &mut resolver)
                     .with_context(|| format!("cannot place {} on this device", f.path))?,
             };
-            let data = client.get_blob(&f.hash).await?;
+            let data = match converted.blobs.get(&f.hash) {
+                Some(d) => d.clone(),
+                None => client.get_blob(&f.hash).await?,
+            };
             if blake3::hash(&data).to_hex().as_str() != f.hash {
                 return Err(anyhow!("corrupted download for {}", f.path));
             }
@@ -858,9 +985,10 @@ impl Engine {
             tokio::task::spawn_blocking(move || write_atomic(&t, &data, mtime)).await??;
             written.push((target, f.clone()));
         }
-        // Remove files that no longer exist in the checkpoint (only inside this source).
+        // Remove files that no longer exist in the checkpoint (only inside this source). Not after
+        // a conversion: the checkpoint has nothing of this source then, only the converted save.
         let wanted_paths: HashSet<&str> = wanted.iter().map(|f| f.path.as_str()).collect();
-        for h in local {
+        for h in local.iter().filter(|_| converted.blobs.is_empty()) {
             if !wanted_paths.contains(h.entry.path.as_str()) {
                 if let Err(e) = std::fs::remove_file(&h.file.abs) {
                     tracing::warn!("could not remove {}: {e}", h.file.abs.display());

@@ -191,6 +191,7 @@ fn app_sources(ctx: &ScanContext, install: &SteamInstall, app: &SteamApp, resolv
                 case_insensitive: false,
                 default_mode: SyncMode::Backup,
                 potential: false,
+                format: None,
             });
         }
     }
@@ -235,6 +236,7 @@ fn app_sources(ctx: &ScanContext, install: &SteamInstall, app: &SteamApp, resolv
             case_insensitive: ci,
             default_mode: mode,
             potential: false,
+            format: None,
         });
     }
     out
@@ -282,5 +284,6 @@ pub fn candidate(ctx: &ScanContext, game: &Game) -> Option<DetectedSource> {
         case_insensitive: ci,
         default_mode: if entry.cloud_steam { SyncMode::Backup } else { SyncMode::Sync },
         potential: true,
+        format: None,
     })
 }

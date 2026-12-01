@@ -36,6 +36,8 @@ pub struct DetectedSource {
     pub default_mode: SyncMode,
     /// No save exists here yet, but this source can receive one from another device.
     pub potential: bool,
+    /// Set when SaveSync can convert this source's save into other formats and back.
+    pub format: Option<crate::convert::SaveFormat>,
 }
 
 impl DetectedSource {
@@ -193,6 +195,7 @@ fn custom_sources(ctx: &ScanContext) -> Vec<DetectedSource> {
                 case_insensitive: cfg!(windows),
                 default_mode: SyncMode::Sync,
                 potential: !c.path.exists(),
+                format: None,
             }
         })
         .collect()

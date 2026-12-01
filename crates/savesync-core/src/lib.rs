@@ -6,6 +6,7 @@
 //! * `adapters`: find saves of Steam, Switch emulators, recomps, RetroArch, Wine prefixes, …
 //! * `sync`: the three-way sync engine (local ↔ base ↔ server head).
 
+pub mod convert;
 pub mod i18n;
 pub mod ludusavi;
 pub mod model;

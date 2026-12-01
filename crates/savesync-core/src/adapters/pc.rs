@@ -216,6 +216,7 @@ pub fn scan(ctx: &ScanContext) -> Vec<DetectedSource> {
                 case_insensitive: c.ci,
                 default_mode: SyncMode::Sync,
                 potential: false,
+                format: None,
             });
         }
     }
@@ -246,6 +247,7 @@ pub fn scan(ctx: &ScanContext) -> Vec<DetectedSource> {
             case_insensitive: true,
             default_mode: SyncMode::Sync,
             potential: false,
+            format: None,
         });
     }
     out
@@ -296,6 +298,7 @@ fn emu_source(ctx: &ScanContext, c: &Context, emu: &str, appid: u32, remote: Pat
         case_insensitive: c.ci,
         default_mode: SyncMode::Sync,
         potential,
+        format: None,
     }
 }
 
@@ -349,5 +352,6 @@ pub fn candidate(ctx: &ScanContext, game: &Game) -> Option<DetectedSource> {
         case_insensitive: true,
         default_mode: SyncMode::Sync,
         potential: true,
+        format: None,
     })
 }

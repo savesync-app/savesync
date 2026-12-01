@@ -48,7 +48,10 @@ pub fn scan(ctx: &ScanContext) -> Vec<DetectedSource> {
             }
         }
         for (sub, stem) in games.into_keys() {
-            let system = system_from_core(&sub).unwrap_or("retro");
+            // An N64 .srm has its own size, so it is known as N64 also without "sort by core".
+            let srm = dir.join(&sub).join(format!("{stem}.srm"));
+            let n64_srm = std::fs::metadata(&srm).is_ok_and(|m| m.len() == crate::convert::SRM_SIZE as u64);
+            let system = system_from_core(&sub).or(n64_srm.then_some("n64")).unwrap_or("retro");
             let title = clean_rom_title(&stem);
             let prefix = if sub.is_empty() { "<retroarch>".to_string() } else { format!("<retroarch>/{sub}") };
             let escaped = glob_escape(&stem);
@@ -72,6 +75,7 @@ pub fn scan(ctx: &ScanContext) -> Vec<DetectedSource> {
                 case_insensitive: cfg!(windows),
                 default_mode: SyncMode::Sync,
                 potential: false,
+                format: (system == "n64" && n64_srm).then_some(crate::convert::SaveFormat::N64Srm),
             });
         }
     }

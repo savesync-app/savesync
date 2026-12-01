@@ -118,6 +118,7 @@ fn source(emu: &EmuInstall, title_id: &str, token: &str, dir: PathBuf, potential
         case_insensitive: false,
         default_mode: SyncMode::Sync,
         potential,
+        format: None,
     }
 }
 

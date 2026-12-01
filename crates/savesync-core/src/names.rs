@@ -34,8 +34,13 @@ pub fn normalize_title(input: &str) -> String {
     out.trim().to_string()
 }
 
-/// Removes `(USA)`, `[!]`, `(Rev 1)` etc. and moves a trailing ", The" to the front.
+/// Removes `(USA)`, `[!]`, `(Rev 1)` etc., moves a trailing ", The" to the front, and writes the
+/// No-Intro subtitle dash as the colon the box has: `The Legend of Zelda: Majora's Mask`.
 pub fn clean_rom_title(input: &str) -> String {
+    clean_rom_title_dashed(input).replace(" - ", ": ")
+}
+
+fn clean_rom_title_dashed(input: &str) -> String {
     let mut s = String::with_capacity(input.len());
     let mut depth = 0i32;
     for ch in input.chars() {
@@ -153,6 +158,8 @@ mod tests {
 
     #[test]
     fn rom_and_store_titles_match() {
+        assert_eq!(clean_rom_title("Legend of Zelda, The - Majora's Mask (USA) [!]"), "The Legend of Zelda: Majora's Mask");
+        assert_eq!(clean_rom_title("Super Mario World (USA)"), "Super Mario World");
         let rom = normalize_title("Legend of Zelda, The - Majora's Mask (USA) [!]");
         let store = normalize_title("The Legend of Zelda™: Majora’s Mask");
         assert_eq!(rom, "the legend of zelda majoras mask");

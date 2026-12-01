@@ -18,6 +18,23 @@ pub struct RecompDef {
     pub paths: Vec<String>,
     #[serde(default)]
     pub patterns: Vec<String>,
+    /// N64 recomps: the save file's name without `.bin` (the game id, e.g. `mm.n64.us.1.0`). With
+    /// it, SaveSync converts the save to and from emulators such as RetroArch.
+    #[serde(default)]
+    pub save_file: Option<String>,
+    /// N64 recomps: `eeprom4k`, `eeprom16k`, `sram` or `flash`.
+    #[serde(default)]
+    pub save_type: Option<String>,
+}
+
+impl RecompDef {
+    fn format(&self) -> Option<crate::convert::SaveFormat> {
+        let file = self.save_file.clone().filter(|f| !f.is_empty() && !f.contains(['/', '\\']))?;
+        (self.system == "n64").then(|| crate::convert::SaveFormat::N64Recomp {
+            file,
+            kind: self.save_type.as_deref().and_then(crate::convert::N64Kind::parse),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -99,6 +116,7 @@ fn source(def: &RecompDef, dir: &Path, potential: bool) -> DetectedSource {
         case_insensitive: cfg!(windows),
         default_mode: SyncMode::Sync,
         potential,
+        format: def.format(),
     }
 }
 

@@ -9,13 +9,19 @@
 # A `*` component matches any folder (handy for Flatpak ids).
 #
 # `title` + `system` are used to merge the recomp with the same game played in an
-# emulator (e.g. RetroArch with saves sorted by core), so both show up as one game.
+# emulator (e.g. RetroArch), so both show up as one game.
+#
+# N64 recomps (N64ModernRuntime) also have `save_file` (the game id the save is named
+# after, without `.bin`) and `save_type` (eeprom4k, eeprom16k, sram or flash). Then
+# SaveSync converts the save to and from RetroArch's `.srm`, so both play the same save.
 
 [[recomp]]
 id = "zelda64recomp"
 name = "Zelda 64: Recompiled"
 title = "The Legend of Zelda: Majora's Mask"
 system = "n64"
+save_file = "mm.n64.us.1.0"
+save_type = "flash"
 paths = [
   "<winLocalAppData>/Zelda64Recompiled/saves",
   "<xdgConfig>/Zelda64Recompiled/saves",
@@ -44,3 +50,5 @@ paths = [
 # system = "n64"
 # paths = ["<winAppData>/MyPort/saves", "<xdgConfig>/MyPort/saves"]
 # patterns = ["*.bin"]   # optional, default: the whole folder
+# save_file = "mygame.n64.us.1.0"   # optional, N64 only: converts to/from RetroArch
+# save_type = "eeprom4k"            # optional, N64 only
