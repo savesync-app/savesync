@@ -1074,11 +1074,11 @@ impl Engine {
         }
         // Remove files that no longer exist in the checkpoint (only inside this source). Not after
         // a conversion: the checkpoint has nothing of this source then, only the converted save.
-        let wanted_paths: HashSet<&str> = wanted.iter().map(|f| f.path.as_str()).collect();
-        for h in local.iter().filter(|_| converted.blobs.is_empty()) {
-            if !wanted_paths.contains(h.entry.path.as_str()) {
-                if let Err(e) = std::fs::remove_file(&h.file.abs) {
-                    tracing::warn!("could not remove {}: {e}", h.file.abs.display());
+        if converted.blobs.is_empty() {
+            let written_paths: Vec<&Path> = written.iter().map(|(p, _)| p.as_path()).collect();
+            for path in stale_files(local, &wanted, &written_paths, src.case_insensitive) {
+                if let Err(e) = std::fs::remove_file(path) {
+                    tracing::warn!("could not remove {}: {e}", path.display());
                 }
             }
         }
@@ -1089,6 +1089,19 @@ impl Engine {
         }
         Ok(manifest_digest(&wanted))
     }
+}
+
+/// Local files a download removes: those the checkpoint no longer has. Where case does not count
+/// (Windows, a Proton prefix), `Save.dat` here is `save.dat` in the checkpoint, and a file just
+/// written always stays.
+fn stale_files<'a>(local: &'a [Hashed], wanted: &[FileEntry], written: &[&Path], case_insensitive: bool) -> Vec<&'a Path> {
+    let key = |p: &str| if case_insensitive { p.to_lowercase() } else { p.to_string() };
+    let wanted: HashSet<String> = wanted.iter().map(|f| key(&f.path)).collect();
+    local
+        .iter()
+        .filter(|h| !wanted.contains(&key(&h.entry.path)) && !written.contains(&h.file.abs.as_path()))
+        .map(|h| h.file.abs.as_path())
+        .collect()
 }
 
 pub fn hash_file(path: &Path) -> Result<String> {
@@ -1134,6 +1147,34 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("savesync-two-apps-{}-{}", std::process::id(), now_ms()));
         let paths = AppPaths { config_file: dir.join("config.toml"), state_file: dir.join("state.json"), cache_dir: dir.join("cache") };
         (Engine::load(paths.clone()).unwrap(), Engine::load(paths).unwrap(), dir)
+    }
+
+    fn hashed(canonical: &str, abs: &str) -> Hashed {
+        let entry = FileEntry { path: canonical.into(), size: 1, hash: "h".into(), mtime: 0 };
+        Hashed { file: fsglob::LocalFile { canonical: canonical.into(), abs: abs.into(), size: 1, mtime: 0 }, entry }
+    }
+
+    fn entry(canonical: &str) -> FileEntry {
+        FileEntry { path: canonical.into(), size: 1, hash: "h".into(), mtime: 0 }
+    }
+
+    #[test]
+    fn a_download_removes_only_what_the_checkpoint_dropped() {
+        let local = [hashed("<save>/slot1", "/s/slot1"), hashed("<save>/old", "/s/old")];
+        let stale = stale_files(&local, &[entry("<save>/slot1")], &[], false);
+        assert_eq!(stale, [Path::new("/s/old")]);
+    }
+
+    #[test]
+    fn a_download_keeps_a_save_that_differs_only_in_case() {
+        // In a Proton prefix the game wrote Save.dat; the checkpoint from Windows says save.dat.
+        // The new content went into Save.dat, so it must not be removed right after.
+        let local = [hashed("<winAppData>/Game/Save.dat", "/pfx/Game/Save.dat")];
+        let wanted = [entry("<winAppData>/Game/save.dat")];
+        assert!(stale_files(&local, &wanted, &[], true).is_empty());
+        let written = [Path::new("/pfx/Game/Save.dat")];
+        assert!(stale_files(&local, &wanted, &written, false).is_empty(), "a file just written stays");
+        assert_eq!(stale_files(&local, &wanted, &[], false).len(), 1, "where case counts, it is another file");
     }
 
     #[test]
