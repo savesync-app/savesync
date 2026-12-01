@@ -246,6 +246,9 @@ pub struct Stats {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ServerInfo {
+    /// Always "savesync". Tells SaveSync apart from other web servers at the same address.
+    #[serde(default)]
+    pub app: Option<String>,
     pub name: String,
     pub version: String,
     pub api: u32,

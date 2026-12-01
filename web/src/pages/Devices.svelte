@@ -31,7 +31,8 @@
     return () => clearInterval(t);
   });
   const remaining = $derived(code ? Math.max(0, Math.round((code.expires_at - now) / 1000)) : 0);
-  const serverUrl = typeof location !== 'undefined' ? location.origin : '';
+  // The address as the browser sees it, with the path when SaveSync runs under one behind a proxy.
+  const serverUrl = typeof location !== 'undefined' ? new URL('.', location.href).href.replace(/\/$/, '') : '';
 
   async function openAdd() {
     addOpen = true;

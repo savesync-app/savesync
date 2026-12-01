@@ -8,6 +8,7 @@ mod db;
 mod error;
 mod maintenance;
 mod meta;
+mod public;
 mod retention;
 mod state;
 mod store;
@@ -44,9 +45,16 @@ async fn main() -> anyhow::Result<()> {
 
     let index = cfg.web.join("index.html");
     let web = ServeDir::new(&cfg.web).append_index_html_on_directories(true).fallback(ServeFile::new(&index));
-    let app = Router::new()
-        .nest("/api", api::router(state.clone()))
-        .fallback_service(web)
+    let mut app = Router::new().nest("/api", api::router(state.clone())).fallback_service(web);
+    // Behind a reverse proxy that keeps the path (SAVESYNC_BASE_PATH=/savesync).
+    if !cfg.base_path.is_empty() {
+        // "/savesync" without the slash would load the console's files from the wrong folder.
+        let to = format!("{}/", cfg.base_path);
+        app = Router::new()
+            .route(&cfg.base_path, axum::routing::get(move || async move { axum::response::Redirect::permanent(&to) }))
+            .nest_service(&format!("{}/", cfg.base_path), app);
+    }
+    let app = app
         .layer(SetResponseHeaderLayer::if_not_present(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
         .layer(SetResponseHeaderLayer::if_not_present(header::REFERRER_POLICY, HeaderValue::from_static("same-origin")))
         .layer(CompressionLayer::new())
@@ -56,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("web console not found at {} (set SAVESYNC_WEB); the API still works", cfg.web.display());
     }
     let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
-    tracing::info!("SaveSync {} listening on http://{} (data: {})", env!("CARGO_PKG_VERSION"), cfg.bind, cfg.data.display());
+    tracing::info!("SaveSync {} listening on http://{}{} (data: {})", env!("CARGO_PKG_VERSION"), cfg.bind, cfg.base_path, cfg.data.display());
     if auth::needs_setup(&state) {
         tracing::info!("first start: open the web console to choose the admin password");
     }

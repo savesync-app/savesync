@@ -17,7 +17,7 @@
 
 use crate::adapters::{self, DetectedSource};
 use crate::client::{ApiError, Client};
-use crate::config::{normalize_server_url, platform, AgentConfig, AppPaths};
+use crate::config::{platform, AgentConfig, AppPaths};
 use crate::convert::{self, SaveFormat};
 use crate::fsglob::{self, CiResolver, LocalFile, Matcher};
 use crate::ludusavi::LudusaviIndex;
@@ -335,9 +335,12 @@ impl Engine {
 
     /// Pairs with a server using a pairing code or the admin password.
     pub async fn pair(&self, server: &str, secret: &str, device_name: Option<String>) -> Result<PairResponse> {
-        let url = normalize_server_url(server);
+        // Tries https, SaveSync's port and redirects, so an address behind a reverse proxy works too.
+        let (url, info) = crate::client::discover(server).await.map_err(|e| match e {
+            ApiError::Network(m) => anyhow!("No SaveSync server found at {server} ({m}). Check the address."),
+            e => anyhow!("{e}"),
+        })?;
         let client = Client::new(&url, None);
-        let info = client.info().await.map_err(|e| anyhow!("{e}"))?;
         if info.needs_setup {
             return Err(anyhow!("open {url} in a browser first and set the admin password"));
         }
@@ -485,7 +488,21 @@ impl Engine {
             s.progress = Some("Looking for saves…".into());
         });
 
-        let result = self.sync_inner(&cfg, &client, &filter).await;
+        let mut result = self.sync_inner(&cfg, &client, &filter).await;
+        // The server moved, for example behind a reverse proxy that now redirects to https:
+        // check the new address, keep it and sync again.
+        if let Some(ApiError::Moved(to)) = result.as_ref().err().and_then(|e| e.downcast_ref::<ApiError>()) {
+            let to = to.clone();
+            if let Ok(info) = Client::new(&to, None).info().await {
+                if info.app.as_deref().unwrap_or("savesync") == "savesync" {
+                    tracing::info!("the server moved to {to}");
+                    if self.update_config(|c| c.server_url = Some(to.clone())).is_ok() {
+                        let client = self.client().context("not paired")?;
+                        result = self.sync_inner(&cfg, &client, &filter).await;
+                    }
+                }
+            }
+        }
         let now = now_ms();
         match &result {
             Ok((report, statuses)) => {

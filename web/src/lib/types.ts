@@ -105,6 +105,7 @@ export interface Stats {
 }
 
 export interface ServerInfo {
+  app?: string;
   name: string;
   version: string;
   api: number;

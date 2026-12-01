@@ -56,6 +56,7 @@ fn bad(msg: impl Into<String>) -> AppError {
 
 async fn info(State(s): State<Shared>) -> Json<ServerInfo> {
     Json(ServerInfo {
+        app: Some("savesync".into()),
         name: s.settings().server_name,
         version: env!("CARGO_PKG_VERSION").into(),
         api: API_VERSION,
@@ -70,15 +71,22 @@ struct PasswordBody {
     server_name: Option<String>,
 }
 
-fn login_response(s: &Shared) -> AppResult<Response> {
+/// Signs the browser in: a new session and its cookie.
+pub fn session_cookie_header(s: &Shared, headers: &HeaderMap) -> AppResult<HeaderValue> {
     let token = auth::random_token(32);
     db::session_create(&s.db(), &auth::token_hash(&token), auth::SESSION_TTL_MS)?;
+    let secure = crate::public::is_https(&s.cfg, headers);
+    Ok(HeaderValue::from_str(&auth::session_cookie(&token, secure)).unwrap())
+}
+
+fn login_response(s: &Shared, headers: &HeaderMap) -> AppResult<Response> {
+    let cookie = session_cookie_header(s, headers)?;
     let mut resp = Json(serde_json::json!({ "ok": true })).into_response();
-    resp.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&auth::session_cookie(&token)).unwrap());
+    resp.headers_mut().insert(header::SET_COOKIE, cookie);
     Ok(resp)
 }
 
-async fn setup(State(s): State<Shared>, Json(b): Json<PasswordBody>) -> AppResult<Response> {
+async fn setup(State(s): State<Shared>, headers: HeaderMap, Json(b): Json<PasswordBody>) -> AppResult<Response> {
     if !auth::needs_setup(&s) {
         return Err(AppError::Forbidden("already set up".into()));
     }
@@ -95,15 +103,15 @@ async fn setup(State(s): State<Shared>, Json(b): Json<PasswordBody>) -> AppResul
             db::meta_set(&conn, "settings", &serde_json::to_string(&settings).unwrap())?;
         }
     }
-    login_response(&s)
+    login_response(&s, &headers)
 }
 
-async fn login(State(s): State<Shared>, Json(b): Json<PasswordBody>) -> AppResult<Response> {
+async fn login(State(s): State<Shared>, headers: HeaderMap, Json(b): Json<PasswordBody>) -> AppResult<Response> {
     if !auth::verify_password(&s, &b.password) {
         tokio::time::sleep(std::time::Duration::from_millis(700)).await;
         return Err(AppError::Forbidden("wrong password".into()));
     }
-    login_response(&s)
+    login_response(&s, &headers)
 }
 
 async fn logout(State(s): State<Shared>, req: axum::extract::Request) -> AppResult<Response> {

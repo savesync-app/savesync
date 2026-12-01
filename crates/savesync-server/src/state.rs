@@ -19,6 +19,11 @@ pub struct ServerConfig {
     pub steamgriddb_key: Option<String>,
     pub admin_password: Option<String>,
     pub ludusavi_url: String,
+    /// The address people reach the server at, e.g. `https://saves.example.com`. Optional: the
+    /// server reads it from the reverse proxy's headers otherwise.
+    pub public_url: Option<String>,
+    /// A path the server lives under when the reverse proxy does not strip it, e.g. `/savesync`.
+    pub base_path: String,
 }
 
 fn env(key: &str) -> Option<String> {
@@ -55,6 +60,11 @@ impl ServerConfig {
             steamgriddb_key: env("SAVESYNC_STEAMGRIDDB_KEY"),
             admin_password: env("SAVESYNC_ADMIN_PASSWORD"),
             ludusavi_url: env("SAVESYNC_LUDUSAVI_URL").unwrap_or_else(|| savesync_core::ludusavi::MANIFEST_URL.into()),
+            public_url: env("SAVESYNC_PUBLIC_URL").map(|u| u.trim_end_matches('/').to_string()),
+            base_path: env("SAVESYNC_BASE_PATH")
+                .map(|p| format!("/{}", p.trim_matches('/')))
+                .filter(|p| p != "/")
+                .unwrap_or_default(),
         }
     }
 }

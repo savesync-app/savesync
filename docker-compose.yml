@@ -33,3 +33,7 @@ services:
       # SAVESYNC_MIRROR: "false"             # no plain copy of current saves in <data>/library
       # SAVESYNC_STEAMGRIDDB_KEY: ...        # covers for non-Steam games (steamgriddb.com, free)
       # SAVESYNC_METADATA: "false"           # no internet lookups (covers, names, save database)
+      #
+      # Behind a reverse proxy (optional, it usually works without):
+      # SAVESYNC_PUBLIC_URL: https://saves.example.com   # the address people use
+      # SAVESYNC_BASE_PATH: /savesync                     # when the proxy keeps a path

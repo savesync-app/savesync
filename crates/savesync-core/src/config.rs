@@ -177,34 +177,9 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn normalize_server_url(input: &str) -> String {
-    let mut s = input.trim().trim_end_matches('/').to_string();
-    if !s.starts_with("http://") && !s.starts_with("https://") {
-        s = format!("http://{s}");
-    }
-    // "nas" or "192.168.1.5" without a port: use the default port.
-    let host_part = s.splitn(2, "://").nth(1).unwrap_or("");
-    let host = host_part.split('/').next().unwrap_or("");
-    let has_port = host.rsplit_once(':').map(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).unwrap_or(false);
-    if !has_port && !host.contains(']') && s.starts_with("http://") {
-        let (scheme, rest) = s.split_once("://").unwrap();
-        let (h, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, String::new()));
-        s = format!("{scheme}://{h}:{}{path}", crate::DEFAULT_SERVER_PORT);
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn server_url_normalization() {
-        assert_eq!(normalize_server_url("nas"), "http://nas:7283");
-        assert_eq!(normalize_server_url("192.168.1.5:9000/"), "http://192.168.1.5:9000");
-        assert_eq!(normalize_server_url("https://saves.example.com"), "https://saves.example.com");
-        assert_eq!(normalize_server_url("http://nas/savesync"), "http://nas:7283/savesync");
-    }
 
     #[test]
     fn default_config_parses() {

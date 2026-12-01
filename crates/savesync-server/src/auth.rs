@@ -114,8 +114,11 @@ impl FromRequestParts<Shared> for Admin {
     }
 }
 
-pub fn session_cookie(token: &str) -> String {
-    format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}", SESSION_TTL_MS / 1000)
+/// `secure`: the browser came over https (maybe through a reverse proxy), so the cookie never
+/// travels over plain http.
+pub fn session_cookie(token: &str, secure: bool) -> String {
+    let secure = if secure { "; Secure" } else { "" };
+    format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{secure}", SESSION_TTL_MS / 1000)
 }
 
 pub fn clear_cookie() -> String {
