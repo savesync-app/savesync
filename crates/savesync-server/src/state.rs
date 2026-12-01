@@ -87,7 +87,7 @@ impl AppState {
         let conn = crate::db::open(&cfg.data.join("savesync.db"))?;
         let blobs = BlobStore::new(cfg.data.join("blobs"))?;
         let http = reqwest::Client::builder()
-            .user_agent(concat!("SaveSync/", env!("CARGO_PKG_VERSION"), " (+self-hosted save sync)"))
+            .user_agent(concat!("SaveSync/", env!("CARGO_PKG_VERSION"), " (+https://github.com/savesync-app/savesync)"))
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(300))
             .build()?;

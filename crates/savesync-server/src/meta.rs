@@ -120,7 +120,20 @@ pub async fn download_image(state: &Shared, url: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Bump when cover sources are added, so games without a cover are looked up again once.
+const COVER_SOURCES: &str = "2";
+
 pub async fn meta_loop(state: Shared, mut rx: mpsc::UnboundedReceiver<String>) {
+    if state.cfg.metadata && db::meta_get(&state.db(), "cover_sources").ok().flatten().as_deref() != Some(COVER_SOURCES) {
+        let ids = db::games_needing_meta(&state.db(), 0).unwrap_or_default();
+        if !ids.is_empty() {
+            tracing::info!("looking for covers of {} game(s)", ids.len());
+        }
+        for id in ids {
+            enrich(&state, &id, false).await;
+        }
+        let _ = db::meta_set(&state.db(), "cover_sources", COVER_SOURCES);
+    }
     let mut tick = tokio::time::interval(Duration::from_secs(6 * 3600));
     loop {
         tokio::select! {
@@ -176,28 +189,24 @@ async fn enrich_inner(state: &Shared, game_id: &str, force: bool) -> Result<()> 
     if game.cover.is_some() && !force {
         return Ok(());
     }
-    let mut urls: Vec<String> = Vec::new();
-    if let Some(id) = steam_id {
-        urls.push(format!("https://shared.steamstatic.com/store_item_assets/steam/apps/{id}/library_600x900_2x.jpg"));
-        urls.push(format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_600x900_2x.jpg"));
-        urls.push(format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_600x900.jpg"));
-    }
-    if let Some(key) = &state.cfg.steamgriddb_key {
-        if let Ok(Some(url)) = steamgriddb_cover(state, key, steam_id, &game.title).await {
-            urls.push(url);
+    // The title may just have been improved above.
+    let title = db::game(&state.db(), game_id)?.map(|g| g.title).unwrap_or(game.title.clone());
+    let reliable = !db::game_title_guess(&state.db(), game_id)?;
+    let lookup = crate::covers::Lookup {
+        title: &title,
+        system: &game.system,
+        steam_id,
+        switch_icon: switch_entry.as_ref().and_then(|e| e.1.as_deref()),
+        title_reliable: reliable,
+    };
+    match crate::covers::find(state, &lookup).await {
+        Some(found) => {
+            save_cover(state, game_id, &found.bytes)?;
+            if let Some(id) = found.steam_id {
+                db::game_set_steam(&state.db(), game_id, id)?;
+            }
         }
-    }
-    if let Some((_, Some(icon))) = &switch_entry {
-        urls.push(icon.clone());
-    }
-    if let Some(id) = steam_id {
-        urls.push(format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/header.jpg"));
-    }
-    for url in urls {
-        if let Ok(bytes) = download_image(state, &url).await {
-            save_cover(state, game_id, &bytes)?;
-            return Ok(());
-        }
+        None => tracing::debug!("no cover found for {title}"),
     }
     Ok(())
 }
@@ -213,11 +222,12 @@ async fn steam_name(state: &Shared, appid: u32) -> Result<String> {
         .ok_or_else(|| anyhow!("unknown app"))
 }
 
-async fn steamgriddb_cover(state: &Shared, key: &str, steam_id: Option<u32>, title: &str) -> Result<Option<String>> {
+pub async fn steamgriddb_cover(state: &Shared, key: &str, steam_id: Option<u32>, title: Option<&str>) -> Result<Option<String>> {
     let api = "https://www.steamgriddb.com/api/v2";
     let grids_url = match steam_id {
         Some(id) => format!("{api}/grids/steam/{id}?dimensions=600x900"),
         None => {
+            let Some(title) = title else { return Ok(None) };
             let search: serde_json::Value = state
                 .http
                 .get(format!("{api}/search/autocomplete/{}", percent_encode(title)))

@@ -3,6 +3,7 @@
 
 mod api;
 mod auth;
+mod covers;
 mod db;
 mod error;
 mod maintenance;

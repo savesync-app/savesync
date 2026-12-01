@@ -96,14 +96,6 @@ export function placeholderGradient(seed: string): string {
   return `linear-gradient(160deg, hsl(${a} 55% 32%) 0%, hsl(${b} 60% 18%) 100%)`;
 }
 
-export function initials(title: string): string {
-  const words = title
-    .replace(/[^\p{L}\p{N} ]/gu, ' ')
-    .split(/\s+/)
-    .filter((w) => w && !['the', 'of', 'and', 'a', 'der', 'die', 'das'].includes(w.toLowerCase()));
-  return (words.slice(0, 2).map((w) => w[0]).join('') || '?').toUpperCase();
-}
-
 export function errorMessage(e: unknown): string {
   if (e instanceof Error) return e.message;
   return String(e);

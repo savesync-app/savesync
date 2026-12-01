@@ -63,6 +63,21 @@ Plugin aus ZIP installieren** einspielen → Plugin im Schnellzugriffsmenü öff
 | **RetroArch** | `saves/` (auch nach Core sortiert) | Bei Sortierung nach Core wird das System erkannt. |
 | **Eigene Ordner** | beliebig | In der App unter **This device → Add folder**. Gleicher Titel und gleiches System auf allen Geräten bedeutet gleiches Spiel. |
 
+## Cover
+
+Jedes Spiel bekommt ein Cover, auch ohne API-Key. Der Server probiert der Reihe nach:
+
+1. Steam-Bibliotheksbild (600 × 900), wenn die Steam-App-ID bekannt ist
+2. SteamGridDB (nur mit `SAVESYNC_STEAMGRIDDB_KEY`)
+3. das eShop-Icon bei Switch-Spielen
+4. die Steam-Suche nach dem Titel (z. B. Hydra-, AnkerGames- und eigene Spiele)
+5. Boxart aus [libretro-thumbnails](https://github.com/libretro-thumbnails) (N64, SNES, GameCube, PlayStation …, also Recomps und Emulatoren)
+6. das Box-Art aus dem Wikipedia-Artikel des Spiels
+
+Akzeptiert wird nur ein exakter Titeltreffer, damit kein Spiel das Cover eines anderen bekommt. Findet der Server gar
+nichts, zeigen die Apps ein gestaltetes Cover mit dem Titel. Ein eigenes Bild setzt du in der Web-Konsole unter
+**Spiel → Edit**.
+
 ## So funktioniert der Sync
 
 **Ein Spiel, ein Save.** Jede Quelle hat Schlüssel wie `steam:1145360`, `switch:0100F2C0115B6000` oder
@@ -129,7 +144,7 @@ Checkpoints kaum Platz.
 | `SAVESYNC_ADMIN_PASSWORD` | – | setzt das Passwort und überspringt die Einrichtungsseite |
 | `SAVESYNC_NAME` | `SaveSync` | Name des Servers in den Apps |
 | `SAVESYNC_MIRROR` | `true` | Klartext-Kopie der aktuellen Saves in `library/` |
-| `SAVESYNC_STEAMGRIDDB_KEY` | – | Cover für Spiele ohne Steam-ID ([kostenloser Key](https://www.steamgriddb.com/profile/preferences/api)) |
+| `SAVESYNC_STEAMGRIDDB_KEY` | – | optional: Cover aus SteamGridDB bevorzugen ([kostenloser Key](https://www.steamgriddb.com/profile/preferences/api)) |
 | `SAVESYNC_METADATA` | `true` | `false` schaltet alle Internet-Abfragen ab (Cover, Namen, Save-Datenbank) |
 | `SAVESYNC_PORT` | `7283` | Port im Container |
 
