@@ -141,6 +141,18 @@ struct StateFile {
     server_name: Option<String>,
 }
 
+/// Another device changed this save while this one uploaded it: decide again with its checkpoint.
+#[derive(Debug, Clone)]
+struct HeadMoved(String);
+
+impl std::fmt::Display for HeadMoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another device saved this game at the same moment")
+    }
+}
+
+impl std::error::Error for HeadMoved {}
+
 pub struct Engine {
     paths: AppPaths,
     config: RwLock<AgentConfig>,
@@ -616,7 +628,13 @@ impl Engine {
                 continue;
             }
             let game = gid.as_ref().and_then(|g| games.get(g)).cloned();
-            match self.sync_source(cfg, client, &src, game, mode, &mut status).await {
+            let mut result = self.sync_source(cfg, client, &src, game.clone(), mode, &mut status).await;
+            if let Some(HeadMoved(id)) = result.as_ref().err().and_then(|e| e.downcast_ref::<HeadMoved>()).cloned() {
+                tracing::info!("{}: another device saved it at the same moment, looking again", src.identity.title);
+                let fresh: Option<Game> = client.get(&format!("/games/{id}")).await.ok();
+                result = self.sync_source(cfg, client, &src, fresh.or(game), mode, &mut status).await;
+            }
+            match result {
                 Ok(Some(updated)) => {
                     status.game_id = Some(updated.id.clone());
                     status.title = updated.title.clone();
@@ -762,7 +780,9 @@ impl Engine {
 
         match action {
             Action::Upload => {
-                let snap = self.upload(client, src, &mut game, &local, &matcher, &report, SnapshotKind::Auto, None, true).await?;
+                let snap = self
+                    .upload(client, src, &mut game, &local, &matcher, &report, SnapshotKind::Auto, None, true, remote_digest.as_deref())
+                    .await?;
                 self.remember(&src.id, &game.id, Some(snap.id.clone()), local_digest);
                 status.state = SourceState::Uploaded;
                 Ok(Some(game))
@@ -813,12 +833,14 @@ impl Engine {
                 status.state = SourceState::Conflict;
                 if local_newest >= remote_newest {
                     let label = format!("Conflict resolved: kept the newer save from {}", cfg.device_name);
-                    let snap = self.upload(client, src, &mut game, &local, &matcher, &report, SnapshotKind::Auto, Some(label), true).await?;
+                    let snap = self
+                        .upload(client, src, &mut game, &local, &matcher, &report, SnapshotKind::Auto, Some(label), true, remote_digest.as_deref())
+                        .await?;
                     self.remember(&src.id, &game.id, Some(snap.id.clone()), local_digest);
                     status.message = Some("Both sides changed; this device had the newer save. The other one is kept in the history.".into());
                 } else {
                     let label = format!("Conflict: older save from {} (kept for safety)", cfg.device_name);
-                    self.upload(client, src, &mut game, &local, &matcher, &report, SnapshotKind::Conflict, Some(label), false).await?;
+                    self.upload(client, src, &mut game, &local, &matcher, &report, SnapshotKind::Conflict, Some(label), false, None).await?;
                     if mode == SyncMode::Sync {
                         let digest = self.download(client, src, &detail, &local, &matcher, &converted).await?;
                         self.remember(&src.id, &game.id, Some(detail.snapshot.id.clone()), digest);
@@ -979,6 +1001,7 @@ impl Engine {
         kind: SnapshotKind,
         label: Option<String>,
         make_head: bool,
+        based_on: Option<&str>,
     ) -> Result<Snapshot> {
         self.progress(Some(format!("Uploading {}", game.title)));
         // Upload missing file contents first.
@@ -1028,6 +1051,16 @@ impl Engine {
                 Err(ApiError::Conflict { head }) => {
                     tracing::info!("{}: head moved, retrying", src.identity.title);
                     game.head = head;
+                    // Another device saved this game at the same moment. Fine when it changed
+                    // other files; when it changed this save too, decide again instead of
+                    // writing over it.
+                    let now = match &game.head {
+                        Some(h) => manifest_digest(client.snapshot(&game.id, h).await?.files.iter().filter(|f| matcher.is_match(&f.path))),
+                        None => manifest_digest([]),
+                    };
+                    if now != based_on.map_or_else(|| manifest_digest([]), str::to_string) {
+                        return Err(HeadMoved(game.id.clone()).into());
+                    }
                 }
                 Err(e) => return Err(e.into()),
             }
