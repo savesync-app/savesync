@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Copy, Gamepad2, Laptop, Monitor, Pencil, Plus, Terminal, Trash2 } from '@lucide/svelte';
+  import { Check, Copy, Gamepad2, Laptop, Monitor, Pencil, Plus, Terminal, Trash2, X } from '@lucide/svelte';
   import { api } from '../lib/api';
   import Badge from '../lib/components/Badge.svelte';
   import Button from '../lib/components/Button.svelte';
@@ -48,10 +48,27 @@
     navigator.clipboard?.writeText(text).then(() => app.toast(t('Copied'), 'ok'));
   }
 
-  async function rename(d: Device) {
-    const name = prompt('Device name', d.name);
+  // ---- rename, right in the card ----
+  let editing = $state<string | null>(null);
+  let draft = $state('');
+
+  function startRename(d: Device) {
+    editing = d.id;
+    draft = d.name;
+  }
+  // Enter, the tick or a click elsewhere saves. Escape or the cross keeps the old name.
+  async function saveRename(d: Device) {
+    if (editing !== d.id) return;
+    editing = null;
+    const name = draft.trim();
     if (!name || name === d.name) return;
-    if (await app.run(() => api.renameDevice(d.id, name).then(() => true))) void load();
+    const old = d.name;
+    d.name = name;
+    if (!(await app.run(() => api.renameDevice(d.id, name).then(() => true)))) d.name = old;
+  }
+  function focusSelect(el: HTMLInputElement) {
+    el.focus();
+    el.select();
   }
   async function remove(d: Device) {
     const ok = await app.confirm({
@@ -87,16 +104,38 @@
         <div class="row">
           <div class="dev-icon"><Icon size={20} /></div>
           <div class="grow">
-            <strong class="ellipsis">{d.name}</strong>
-            <div class="faint small">{platformLabel(d.platform)}{#if d.version}&nbsp;· v{d.version}{/if}</div>
+            {#if editing === d.id}
+              <input
+                class="input name-input"
+                bind:value={draft}
+                maxlength="64"
+                aria-label={t('Device name')}
+                {@attach focusSelect}
+                onblur={() => saveRename(d)}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') void saveRename(d);
+                  else if (e.key === 'Escape') editing = null;
+                }}
+              />
+            {:else}
+              <strong class="ellipsis">{d.name}</strong>
+              <div class="faint small">{platformLabel(d.platform)}{#if d.version}&nbsp;· v{d.version}{/if}</div>
+            {/if}
           </div>
           <Badge tone={online ? 'ok' : 'neutral'} dot={online ? 'var(--ok)' : 'var(--text-3)'}>{online ? t('Online') : timeAgo(d.last_seen)}</Badge>
         </div>
         <div class="row foot">
           <span class="faint small grow">{t('Added {when}', { when: timeAgo(d.created_at) })}</span>
-          {#if app.isAdmin}
-            <Button size="sm" variant="ghost" iconOnly icon={Pencil} title="Rename" onclick={() => rename(d)} />
-            <Button size="sm" variant="ghost" iconOnly icon={Trash2} title="Remove" onclick={() => remove(d)} />
+          {#if editing === d.id}
+            <!-- The field keeps the focus, so a click here is not a click elsewhere. -->
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="row edit-tools" onmousedown={(e) => e.preventDefault()}>
+              <Button size="sm" variant="ghost" iconOnly icon={X} title={t('Cancel')} onclick={() => (editing = null)} />
+              <Button size="sm" variant="primary" iconOnly icon={Check} title={t('Save')} onclick={() => saveRename(d)} />
+            </div>
+          {:else if app.isAdmin}
+            <Button size="sm" variant="ghost" iconOnly icon={Pencil} title={t('Rename')} onclick={() => startRename(d)} />
+            <Button size="sm" variant="ghost" iconOnly icon={Trash2} title={t('Remove')} onclick={() => remove(d)} />
           {/if}
         </div>
       </div>
@@ -181,6 +220,14 @@
   }
   .foot {
     gap: 2px;
+  }
+  /* In place of the name and the line under it, so the card does not move. */
+  .name-input {
+    display: block;
+    font-weight: 600;
+  }
+  .edit-tools {
+    gap: 6px;
   }
   .pair {
     display: flex;
