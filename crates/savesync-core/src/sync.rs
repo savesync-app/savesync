@@ -146,6 +146,9 @@ pub struct Engine {
     config: RwLock<AgentConfig>,
     state: Mutex<StateFile>,
     index: RwLock<Option<Arc<LudusaviIndex>>>,
+    /// ETag and check time of the index in memory. Not the ones in the state file: another app
+    /// on this device may have downloaded a newer index since this one loaded its copy.
+    index_meta: Mutex<(Option<String>, i64)>,
     status: RwLock<EngineStatus>,
     sync_lock: tokio::sync::Mutex<()>,
     events: broadcast::Sender<EngineStatus>,
@@ -186,11 +189,13 @@ impl Engine {
             ..Default::default()
         };
         let (events, _) = broadcast::channel(32);
+        let index_meta = if index.is_some() { (state.ludusavi_etag.clone(), state.ludusavi_checked) } else { (None, 0) };
         Ok(Arc::new(Engine {
             paths,
             config: RwLock::new(config),
             state: Mutex::new(state),
             index: RwLock::new(index),
+            index_meta: Mutex::new(index_meta),
             status: RwLock::new(status),
             sync_lock: tokio::sync::Mutex::new(()),
             events,
@@ -206,13 +211,19 @@ impl Engine {
         self.config.read().unwrap().clone()
     }
 
+    /// Changes the config on disk. Another app on this device may have changed it since this one
+    /// read it, so the change is made to what is on disk now.
     pub fn update_config(&self, f: impl FnOnce(&mut AgentConfig)) -> Result<AgentConfig> {
-        let cfg = {
-            let mut c = self.config.write().unwrap();
-            f(&mut c);
-            c.clone()
-        };
+        let _lock = self.file_lock("config.lock").map_err(|e| tracing::warn!("config lock: {e}")).ok();
+        let mut cfg = self.paths.load_config().unwrap_or_else(|_| self.config());
+        f(&mut cfg);
         self.paths.save_config(&cfg)?;
+        *self.config.write().unwrap() = cfg.clone();
+        self.apply_config(&cfg);
+        Ok(cfg)
+    }
+
+    fn apply_config(&self, cfg: &AgentConfig) {
         self.patch_status(|s| {
             s.paired = cfg.is_paired();
             s.paused = cfg.paused;
@@ -229,7 +240,60 @@ impl Engine {
                 src.mode = cfg.source_modes.get(&src.id).copied().unwrap_or(src.default_mode);
             }
         });
-        Ok(cfg)
+    }
+
+    // ---- other apps on this device ----------------------------------------------------
+    //
+    // The desktop app, the agent of the Steam Deck plugin and the `savesync` command share one
+    // config and one state file. On a Steam Deck the plugin's agent keeps running in desktop
+    // mode, next to the desktop app. So only one of them syncs at a time, and each sync starts
+    // from what the others wrote.
+
+    fn file_lock(&self, name: &str) -> std::io::Result<std::fs::File> {
+        let file = self.open_lock(name)?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    fn open_lock(&self, name: &str) -> std::io::Result<std::fs::File> {
+        let path = self.paths.state_file.with_file_name(name);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)
+    }
+
+    /// Waits until no other app on this device syncs. Held until the file is dropped.
+    async fn device_lock(&self) -> std::io::Result<std::fs::File> {
+        let file = self.open_lock("sync.lock")?;
+        let mut waiting = false;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if !waiting {
+                        waiting = true;
+                        self.progress(Some("Waiting for SaveSync in another app on this device…".into()));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(e),
+            }
+        }
+    }
+
+    /// Reads the config and the sync state again, as another app may have changed them.
+    fn reload(&self) {
+        match self.paths.load_config() {
+            Ok(cfg) => {
+                *self.config.write().unwrap() = cfg.clone();
+                self.apply_config(&cfg);
+            }
+            Err(e) => tracing::warn!("keeping the config in memory: {e:#}"),
+        }
+        if let Some(st) = std::fs::read(&self.paths.state_file).ok().and_then(|b| serde_json::from_slice::<StateFile>(&b).ok()) {
+            *self.state.lock().unwrap() = st;
+        }
     }
 
     pub fn status(&self) -> EngineStatus {
@@ -363,10 +427,7 @@ impl Engine {
     // ---- game database ----------------------------------------------------------
 
     async fn refresh_index(&self, client: &Client) {
-        let (etag, checked) = {
-            let st = self.state.lock().unwrap();
-            (st.ludusavi_etag.clone(), st.ludusavi_checked)
-        };
+        let (etag, checked) = self.index_meta.lock().unwrap().clone();
         let have = self.index.read().unwrap().is_some();
         if have && now_ms() - checked < 12 * 3600 * 1000 {
             return;
@@ -378,13 +439,14 @@ impl Engine {
                     let _ = std::fs::create_dir_all(&self.paths.cache_dir);
                     let _ = std::fs::write(self.paths.cache_dir.join("ludusavi.json.zst"), &bytes);
                     *self.index.write().unwrap() = Some(Arc::new(index));
+                    *self.index_meta.lock().unwrap() = (new_etag.clone(), now_ms());
                     let mut st = self.state.lock().unwrap();
                     st.ludusavi_etag = new_etag;
                     st.ludusavi_checked = now_ms();
                 }
                 Err(e) => tracing::warn!("invalid game database from server: {e}"),
             },
-            Ok(None) => self.state.lock().unwrap().ludusavi_checked = now_ms(),
+            Ok(None) => self.index_meta.lock().unwrap().1 = now_ms(),
             Err(e) => tracing::debug!("game database not available yet: {e}"),
         }
     }
@@ -400,6 +462,14 @@ impl Engine {
 
     pub async fn sync(&self, filter: SyncFilter) -> Result<SyncReport> {
         let _guard = self.sync_lock.lock().await;
+        let _device = match self.device_lock().await {
+            Ok(f) => Some(f),
+            Err(e) => {
+                tracing::warn!("could not lock {}: {e}", self.paths.state_file.display());
+                None
+            }
+        };
+        self.reload();
         let cfg = self.config();
         if !cfg.is_paired() {
             self.patch_status(|s| s.phase = Phase::Unpaired);
@@ -1035,4 +1105,61 @@ fn write_atomic(target: &Path, data: &[u8], mtime_ms: i64) -> Result<()> {
 /// Folders to watch for a source: the fixed part of each pattern, never a whole root like AppData.
 fn watch_dirs_of(src: &DetectedSource) -> Vec<std::path::PathBuf> {
     adapters::static_dirs(src)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Two engines on one device, as the desktop app and the Steam Deck plugin's agent.
+    fn two_apps() -> (Arc<Engine>, Arc<Engine>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("savesync-two-apps-{}-{}", std::process::id(), now_ms()));
+        let paths = AppPaths { config_file: dir.join("config.toml"), state_file: dir.join("state.json"), cache_dir: dir.join("cache") };
+        (Engine::load(paths.clone()).unwrap(), Engine::load(paths).unwrap(), dir)
+    }
+
+    #[test]
+    fn settings_from_both_apps_are_kept() {
+        let (a, b, dir) = two_apps();
+        a.update_config(|c| c.paused = true).unwrap();
+        // b still has the config from before a paused, and changes something else.
+        b.update_config(|c| c.device_name = "Steam Deck".into()).unwrap();
+        let on_disk = a.paths.load_config().unwrap();
+        assert!(on_disk.paused, "b kept a's change");
+        assert_eq!(on_disk.device_name, "Steam Deck");
+        assert!(b.config().paused);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn only_one_app_syncs_at_a_time() {
+        let (a, b, dir) = two_apps();
+        let held = a.device_lock().await.unwrap();
+        let waiting = tokio::time::timeout(Duration::from_millis(1200), b.device_lock()).await;
+        assert!(waiting.is_err(), "b waits while a syncs");
+        assert_eq!(b.status().progress.as_deref(), Some("Waiting for SaveSync in another app on this device…"));
+        drop(held);
+        let got = tokio::time::timeout(Duration::from_secs(3), b.device_lock()).await;
+        assert!(got.is_ok_and(|l| l.is_ok()), "b syncs once a is done");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_sync_starts_from_what_the_other_app_wrote() {
+        let (a, b, dir) = two_apps();
+        a.update_config(|c| {
+            c.server_url = Some("http://nas:7283".into());
+            c.token = Some("t".into());
+        })
+        .unwrap();
+        a.remember("src", "game", Some("snap".into()), "digest".into());
+        a.save_state();
+        assert!(!b.config().is_paired());
+        b.reload();
+        assert!(b.config().is_paired() && b.status().paired);
+        let m = b.memory("src");
+        assert_eq!((m.game_id.as_deref(), m.base_snapshot.as_deref()), (Some("game"), Some("snap")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
