@@ -1177,7 +1177,10 @@ mod tests {
 
     /// Two engines on one device, as the desktop app and the Steam Deck plugin's agent.
     fn two_apps() -> (Arc<Engine>, Arc<Engine>, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("savesync-two-apps-{}-{}", std::process::id(), now_ms()));
+        // Its own folder per test: tests run at the same time, often in the same millisecond.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("savesync-two-apps-{}-{n}", std::process::id()));
         let paths = AppPaths { config_file: dir.join("config.toml"), state_file: dir.join("state.json"), cache_dir: dir.join("cache") };
         (Engine::load(paths.clone()).unwrap(), Engine::load(paths).unwrap(), dir)
     }
