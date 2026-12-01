@@ -94,15 +94,17 @@ pub fn prune_all(state: &Shared) -> Result<()> {
 }
 
 /// Deletes blobs that no checkpoint references anymore (with a grace period for uploads in flight).
+///
+/// It decides and deletes in one go, with the database and the blob store locked: a checkpoint
+/// made in between could otherwise use a blob that is about to go.
 pub fn gc(state: &Shared) -> Result<usize> {
-    let (referenced, candidates) = {
-        let conn = state.db();
-        (db::referenced_hashes(&conn)?, db::blobs_older_than(&conn, now_ms() - 3600 * 1000)?)
-    };
+    let _gate = state.blob_cleanup();
+    let conn = state.db();
+    let referenced = db::referenced_hashes(&conn)?;
     let mut n = 0;
-    for h in candidates {
+    for h in db::blobs_older_than(&conn, now_ms() - 3600 * 1000)? {
         if !referenced.contains(&h) {
-            db::blob_delete(&state.db(), &h)?;
+            db::blob_delete(&conn, &h)?;
             state.blobs.delete(&h);
             n += 1;
         }

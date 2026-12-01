@@ -94,6 +94,9 @@ pub struct AppState {
     pub oidc: crate::oidc::Oidc,
     /// Covers from the RecompLauncher catalog, by game.
     pub catalog: RwLock<Option<crate::catalog::Covers>>,
+    /// Writing a blob holds it shared, the cleanup exclusively: so the cleanup never deletes a
+    /// file that is being stored at the same moment.
+    blob_gate: RwLock<()>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -122,12 +125,26 @@ impl AppState {
             steam,
             oidc: Default::default(),
             catalog: RwLock::new(None),
+            blob_gate: RwLock::new(()),
         });
         Ok((state, meta_rx, changed_rx))
     }
 
     pub fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Stores a file's content and lists it in the database. Blocking: run it off the async threads.
+    pub fn store_blob(&self, hash: &str, data: &[u8]) -> Result<u64> {
+        let _gate = self.blob_gate.read().unwrap_or_else(|p| p.into_inner());
+        let stored = self.blobs.put(hash, data)?;
+        crate::db::blob_insert(&self.db(), hash, data.len() as u64, stored)?;
+        Ok(stored)
+    }
+
+    /// Held while the cleanup decides and deletes, see `blob_gate`.
+    pub fn blob_cleanup(&self) -> std::sync::RwLockWriteGuard<'_, ()> {
+        self.blob_gate.write().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn settings(&self) -> Settings {

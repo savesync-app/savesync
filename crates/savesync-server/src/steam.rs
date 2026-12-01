@@ -554,8 +554,7 @@ async fn download(state: &Shared, f: &Listed) -> Result<(String, u64)> {
     let hash = blake3::hash(&data).to_hex().to_string();
     let size = data.len() as u64;
     let (s2, h) = (state.clone(), hash.clone());
-    let stored = tokio::task::spawn_blocking(move || s2.blobs.put(&h, &data)).await??;
-    db::blob_insert(&state.db(), &hash, size, stored)?;
+    tokio::task::spawn_blocking(move || s2.store_blob(&h, &data)).await??;
     Ok((hash, size))
 }
 

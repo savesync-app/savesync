@@ -555,11 +555,7 @@ async fn put_blob(State(s): State<Shared>, _: Auth, Path(hash): Path<String>, bo
     if !is_valid_hash(&hash) {
         return Err(bad("invalid hash"));
     }
-    let s2 = s.clone();
-    let h = hash.clone();
-    let size = body.len() as u64;
-    let stored = tokio::task::spawn_blocking(move || s2.blobs.put(&h, &body)).await?.map_err(|e| bad(e.to_string()))?;
-    db::blob_insert(&s.db(), &hash, size, stored)?;
+    tokio::task::spawn_blocking(move || s.store_blob(&hash, &body)).await?.map_err(|e| bad(e.to_string()))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
