@@ -492,7 +492,23 @@ async fn download_snapshot(State(s): State<Shared>, _: Auth, Path((id, sid)): Pa
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         for f in &files {
             let data = s2.blobs.get(&f.hash)?;
-            w.start_file(maintenance::display_path(&f.path), opts)?;
+            // Keep each file's own modification time (ZIP stores local time, 1980 or later).
+            let mut file_opts = opts;
+            if let Some(t) = chrono::DateTime::from_timestamp_millis(f.mtime).filter(|_| f.mtime > 0) {
+                use chrono::{Datelike, Timelike};
+                let t = t.with_timezone(&chrono::Local);
+                if let Ok(dt) = zip::DateTime::from_date_and_time(
+                    t.year().clamp(1980, 2107) as u16,
+                    t.month() as u8,
+                    t.day() as u8,
+                    t.hour() as u8,
+                    t.minute() as u8,
+                    t.second() as u8,
+                ) {
+                    file_opts = file_opts.last_modified_time(dt);
+                }
+            }
+            w.start_file(maintenance::display_path(&f.path), file_opts)?;
             w.write_all(&data)?;
         }
         Ok(w.finish()?.into_inner())

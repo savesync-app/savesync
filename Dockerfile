@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# SaveSync server image: Rust server + web console, ~20 MB, runs as PUID/PGID.
+# SaveSync server image: Rust server + web console, ~50 MB, runs as PUID/PGID.
 
 # ---- web console (Svelte) -------------------------------------------------------------
 FROM node:22-alpine AS web
