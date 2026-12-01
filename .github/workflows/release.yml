@@ -21,6 +21,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # On a version tag, stop before building when CHANGELOG.md has no entry for it.
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: .github/release-notes.sh --title "$GITHUB_REF_NAME"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
@@ -150,6 +153,12 @@ jobs:
     needs: [server-manifest, agent, agent-linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Release notes
+        run: .github/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with: { path: artifacts, pattern: savesync-cli-* }
       - run: |
@@ -158,4 +167,5 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: out/*
-          generate_release_notes: true
+          name: ${{ github.ref_name }}
+          body_path: ${{ runner.temp }}/notes.md
