@@ -3,7 +3,7 @@
 use crate::auth::{self, Admin, Auth, Principal};
 use crate::error::{not_found, AppError, AppResult};
 use crate::state::Shared;
-use crate::{db, maintenance, meta};
+use crate::{db, maintenance, meta, steam};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -44,6 +44,9 @@ pub fn router(state: Shared) -> Router {
         .route("/stats", get(stats))
         .route("/meta/ludusavi", get(ludusavi))
         .route("/maintenance/prune", post(prune_now))
+        .route("/steam", get(steam_status).delete(steam_disconnect))
+        .route("/steam/connect", post(steam_connect).delete(steam_cancel))
+        .route("/steam/check", post(steam_check))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(state)
 }
@@ -635,4 +638,30 @@ async fn prune_now(State(s): State<Shared>, _: Admin) -> AppResult<Json<serde_js
     })
     .await??;
     Ok(Json(serde_json::json!({ "removed_blobs": removed })))
+}
+
+// ---- steam cloud ----------------------------------------------------------------------------
+
+async fn steam_status(State(s): State<Shared>, _: Admin) -> Json<SteamStatus> {
+    Json(steam::status(&s))
+}
+
+async fn steam_connect(State(s): State<Shared>, _: Admin) -> AppResult<Json<SteamStatus>> {
+    steam::connect(&s).await.map_err(|e| bad(e.to_string()))?;
+    Ok(Json(steam::status(&s)))
+}
+
+async fn steam_cancel(State(s): State<Shared>, _: Admin) -> Json<SteamStatus> {
+    steam::cancel(&s);
+    Json(steam::status(&s))
+}
+
+async fn steam_check(State(s): State<Shared>, _: Admin) -> Json<SteamStatus> {
+    steam::check_now(&s);
+    Json(steam::status(&s))
+}
+
+async fn steam_disconnect(State(s): State<Shared>, _: Admin) -> AppResult<Json<SteamStatus>> {
+    steam::disconnect(&s).await?;
+    Ok(Json(steam::status(&s)))
 }

@@ -42,6 +42,11 @@ CREATE TABLE IF NOT EXISTS activity (
     device_name TEXT, message TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS activity_at ON activity(at DESC);
+CREATE TABLE IF NOT EXISTS steam_cloud_files (
+    appid INTEGER NOT NULL, path TEXT NOT NULL, time INTEGER NOT NULL, listed_size INTEGER NOT NULL,
+    hash TEXT NOT NULL, size INTEGER NOT NULL,
+    PRIMARY KEY (appid, path)
+);
 "#;
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -63,6 +68,11 @@ pub fn meta_get(c: &Connection, key: &str) -> Result<Option<String>> {
 
 pub fn meta_set(c: &Connection, key: &str, value: &str) -> Result<()> {
     c.execute("INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value])?;
+    Ok(())
+}
+
+pub fn meta_delete(c: &Connection, key: &str) -> Result<()> {
+    c.execute("DELETE FROM meta WHERE key = ?1", [key])?;
     Ok(())
 }
 
@@ -533,6 +543,47 @@ pub fn stats(c: &Connection) -> Result<Stats> {
         data_dir: String::new(),
         ludusavi_games: 0,
     })
+}
+
+// ---- steam cloud ---------------------------------------------------------------------
+
+/// A file Steam Cloud listed at the last check.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SteamSeen {
+    pub time: i64,
+    /// The size as the Steam page shows it ("6.69 MB"), to notice changes.
+    pub listed_size: u64,
+    pub hash: String,
+    pub size: u64,
+}
+
+/// What Steam Cloud listed for an app at the last check, by canonical path.
+pub fn steam_seen(c: &Connection, appid: u32) -> Result<HashMap<String, SteamSeen>> {
+    let mut st = c.prepare("SELECT path, time, listed_size, hash, size FROM steam_cloud_files WHERE appid = ?1")?;
+    let rows = st
+        .query_map([appid], |r| {
+            Ok((r.get::<_, String>(0)?, SteamSeen { time: r.get(1)?, listed_size: r.get(2)?, hash: r.get(3)?, size: r.get(4)? }))
+        })?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    Ok(rows)
+}
+
+pub fn steam_seen_set(c: &mut Connection, appid: u32, files: &[(String, SteamSeen)]) -> Result<()> {
+    let tx = c.transaction()?;
+    tx.execute("DELETE FROM steam_cloud_files WHERE appid = ?1", [appid])?;
+    for (path, f) in files {
+        tx.execute(
+            "INSERT INTO steam_cloud_files VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![appid, path, f.time, f.listed_size, f.hash, f.size],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn steam_seen_clear(c: &Connection) -> Result<()> {
+    c.execute("DELETE FROM steam_cloud_files", [])?;
+    Ok(())
 }
 
 // ---- activity ---------------------------------------------------------------------------

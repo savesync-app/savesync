@@ -10,6 +10,7 @@ import type {
   Snapshot,
   SnapshotDetail,
   Stats,
+  SteamStatus,
 } from './types';
 
 export class ApiError extends Error {
@@ -92,4 +93,10 @@ export const api = {
   saveSettings: (s: Settings) => request<Settings>('PUT', '/settings', s),
   stats: () => request<Stats>('GET', '/stats'),
   pruneNow: () => request<{ removed_blobs: number }>('POST', '/maintenance/prune', {}),
+
+  steam: () => request<SteamStatus>('GET', '/steam'),
+  steamConnect: () => request<SteamStatus>('POST', '/steam/connect', {}),
+  steamCancel: () => request<SteamStatus>('DELETE', '/steam/connect'),
+  steamCheck: () => request<SteamStatus>('POST', '/steam/check', {}),
+  steamDisconnect: () => request<SteamStatus>('DELETE', '/steam'),
 };

@@ -19,6 +19,8 @@ pub struct ServerConfig {
     pub steamgriddb_key: Option<String>,
     pub admin_password: Option<String>,
     pub ludusavi_url: String,
+    /// Only for tests: a fake Steam instead of steampowered.com.
+    pub steam_base: Option<String>,
     /// The address people reach the server at, e.g. `https://saves.example.com`. Optional: the
     /// server reads it from the reverse proxy's headers otherwise.
     pub public_url: Option<String>,
@@ -60,6 +62,7 @@ impl ServerConfig {
             steamgriddb_key: env("SAVESYNC_STEAMGRIDDB_KEY"),
             admin_password: env("SAVESYNC_ADMIN_PASSWORD"),
             ludusavi_url: env("SAVESYNC_LUDUSAVI_URL").unwrap_or_else(|| savesync_core::ludusavi::MANIFEST_URL.into()),
+            steam_base: env("SAVESYNC_STEAM_BASE"),
             public_url: env("SAVESYNC_PUBLIC_URL").map(|u| u.trim_end_matches('/').to_string()),
             base_path: env("SAVESYNC_BASE_PATH")
                 .map(|p| format!("/{}", p.trim_matches('/')))
@@ -87,6 +90,7 @@ pub struct AppState {
     pub meta_tx: mpsc::UnboundedSender<String>,
     /// Game ids whose head changed (retention + mirror).
     pub changed_tx: mpsc::UnboundedSender<String>,
+    pub steam: crate::steam::Steam,
 }
 
 pub type Shared = Arc<AppState>;
@@ -103,6 +107,7 @@ impl AppState {
             .build()?;
         let (meta_tx, meta_rx) = mpsc::unbounded_channel();
         let (changed_tx, changed_rx) = mpsc::unbounded_channel();
+        let steam = crate::steam::Steam::new(cfg.steam_base.as_deref())?;
         let state = Arc::new(AppState {
             db: Mutex::new(conn),
             cfg,
@@ -111,6 +116,7 @@ impl AppState {
             ludusavi: RwLock::new(None),
             meta_tx,
             changed_tx,
+            steam,
         });
         Ok((state, meta_rx, changed_rx))
     }

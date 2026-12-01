@@ -104,6 +104,16 @@ export interface Stats {
   ludusavi_games: number;
 }
 
+export interface SteamStatus {
+  state: 'off' | 'waiting' | 'connected' | 'expired';
+  account: string | null;
+  qr_svg: string | null;
+  checking: boolean;
+  last_check: number | null;
+  games: number;
+  error: string | null;
+}
+
 export interface ServerInfo {
   app?: string;
   name: string;

@@ -11,6 +11,7 @@ mod meta;
 mod public;
 mod retention;
 mod state;
+mod steam;
 mod store;
 
 use axum::http::{header, HeaderValue};
@@ -42,6 +43,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(meta::ludusavi_loop(state.clone()));
     tokio::spawn(meta::meta_loop(state.clone(), meta_rx));
     tokio::spawn(maintenance::run(state.clone(), changed_rx));
+    tokio::spawn(steam::run(state.clone()));
 
     let index = cfg.web.join("index.html");
     let web = ServeDir::new(&cfg.web).append_index_html_on_directories(true).fallback(ServeFile::new(&index));

@@ -244,6 +244,21 @@ pub struct Stats {
     pub ludusavi_games: u32,
 }
 
+/// The server's link to a Steam account, which brings in newer saves from Steam Cloud.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SteamStatus {
+    /// `off`, `waiting` (a QR code waits for the Steam app), `connected` or `expired`.
+    pub state: String,
+    pub account: Option<String>,
+    /// The QR code to scan, as SVG, while `waiting`.
+    pub qr_svg: Option<String>,
+    pub checking: bool,
+    pub last_check: Option<i64>,
+    /// Games on this server that have saves in Steam Cloud.
+    pub games: u32,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ServerInfo {
     /// Always "savesync". Tells SaveSync apart from other web servers at the same address.

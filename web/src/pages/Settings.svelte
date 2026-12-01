@@ -2,6 +2,7 @@
   import { Database, FolderTree, HardDrive, KeyRound, Scissors } from '@lucide/svelte';
   import { api } from '../lib/api';
   import Button from '../lib/components/Button.svelte';
+  import SteamCloud from '../lib/components/SteamCloud.svelte';
   import Toggle from '../lib/components/Toggle.svelte';
   import { bytes } from '../lib/format';
   import { browserLanguage, i18n, LANGUAGES, setLanguage, t, tn } from '../lib/i18n.svelte';
@@ -98,6 +99,8 @@
       </select>
     </label>
   </section>
+  {#if app.isAdmin}<SteamCloud />{/if}
+
   {#if stats}
     <section class="card card-pad stack">
       <h2>{t('Storage')}</h2>

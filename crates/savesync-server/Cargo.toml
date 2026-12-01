@@ -15,7 +15,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 blake3.workspace = true
 chrono.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["multipart"] }
 zstd.workspace = true
 rand.workspace = true
 axum.workspace = true
@@ -23,4 +23,5 @@ tower-http = { version = "0.6", features = ["fs", "trace", "compression-gzip", "
 rusqlite = { version = "0.32", features = ["bundled"] }
 argon2 = "0.5"
 ulid = "1"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
