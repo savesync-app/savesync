@@ -1,0 +1,903 @@
+//! The sync engine.
+//!
+//! For every source we compare three versions of its files:
+//!
+//! * **local**: what is on disk right now,
+//! * **base**: what local and server agreed on at the last sync,
+//! * **remote**: the part of the server's current checkpoint this source owns.
+//!
+//! | local changed | remote changed | action                                             |
+//! |---------------|----------------|----------------------------------------------------|
+//! | yes           | no             | upload a new checkpoint                            |
+//! | no            | yes            | download (only in `sync` mode)                     |
+//! | yes           | yes            | conflict: newest save wins, the other one is kept as a conflict checkpoint |
+//!
+//! Nothing is ever deleted from the server by a sync: every overwritten state stays
+//! in the checkpoint history until the retention policy prunes it.
+
+use crate::adapters::{self, DetectedSource};
+use crate::client::{ApiError, Client};
+use crate::config::{normalize_server_url, platform, AgentConfig, AppPaths};
+use crate::fsglob::{self, CiResolver, LocalFile, Matcher};
+use crate::ludusavi::LudusaviIndex;
+use crate::model::*;
+use crate::now_ms;
+use anyhow::{anyhow, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex, RwLock};
+use tokio::sync::broadcast;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    #[default]
+    Idle,
+    Syncing,
+    Offline,
+    Unpaired,
+    Paused,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceState {
+    /// Local save equals the server.
+    Synced,
+    Uploaded,
+    Downloaded,
+    /// Both sides changed; the newer one won, the other was kept as a checkpoint.
+    Conflict,
+    /// Another device has a newer save, but this source is in backup mode.
+    Behind,
+    /// Nothing saved here yet.
+    Empty,
+    Off,
+    Paused,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceStatus {
+    pub id: String,
+    pub game_id: Option<String>,
+    pub title: String,
+    pub system: String,
+    pub kind: String,
+    pub label: String,
+    pub root: String,
+    pub mode: SyncMode,
+    pub default_mode: SyncMode,
+    pub state: SourceState,
+    pub message: Option<String>,
+    pub last_sync: Option<i64>,
+    pub files: u32,
+    pub size: u64,
+    pub potential: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct EngineStatus {
+    pub phase: Phase,
+    pub paired: bool,
+    pub paused: bool,
+    pub server_url: Option<String>,
+    pub server_name: Option<String>,
+    pub device_name: String,
+    pub last_run: Option<i64>,
+    pub last_error: Option<String>,
+    pub progress: Option<String>,
+    pub watching: u32,
+    pub sources: Vec<SourceStatus>,
+    pub report: Option<SyncReport>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct SyncReport {
+    pub uploaded: u32,
+    pub downloaded: u32,
+    pub conflicts: u32,
+    pub errors: u32,
+    pub unchanged: u32,
+    pub titles_changed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SyncFilter {
+    All,
+    Game(String),
+    Source(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct SourceMemory {
+    game_id: Option<String>,
+    base_snapshot: Option<String>,
+    base_digest: Option<String>,
+    last_sync: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HashEntry {
+    size: u64,
+    mtime: i64,
+    hash: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct StateFile {
+    #[serde(default)]
+    sources: HashMap<String, SourceMemory>,
+    #[serde(default)]
+    hashes: HashMap<String, HashEntry>,
+    #[serde(default)]
+    ludusavi_etag: Option<String>,
+    #[serde(default)]
+    ludusavi_checked: i64,
+    #[serde(default)]
+    server_name: Option<String>,
+}
+
+pub struct Engine {
+    paths: AppPaths,
+    config: RwLock<AgentConfig>,
+    state: Mutex<StateFile>,
+    index: RwLock<Option<Arc<LudusaviIndex>>>,
+    status: RwLock<EngineStatus>,
+    sync_lock: tokio::sync::Mutex<()>,
+    events: broadcast::Sender<EngineStatus>,
+    watch_dirs: Mutex<Vec<std::path::PathBuf>>,
+}
+
+/// One local file with its content hash.
+#[derive(Clone)]
+struct Hashed {
+    file: LocalFile,
+    entry: FileEntry,
+}
+
+impl Engine {
+    pub fn load(paths: AppPaths) -> Result<Arc<Engine>> {
+        let config = paths.load_config()?;
+        let state: StateFile = std::fs::read(&paths.state_file)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let index = std::fs::read(paths.cache_dir.join("ludusavi.json.zst"))
+            .ok()
+            .and_then(|b| LudusaviIndex::from_compressed(&b).ok())
+            .map(Arc::new);
+        let status = EngineStatus {
+            phase: if config.is_paired() { Phase::Idle } else { Phase::Unpaired },
+            paired: config.is_paired(),
+            paused: config.paused,
+            server_url: config.server_url.clone(),
+            server_name: state.server_name.clone(),
+            device_name: config.device_name.clone(),
+            ..Default::default()
+        };
+        let (events, _) = broadcast::channel(32);
+        Ok(Arc::new(Engine {
+            paths,
+            config: RwLock::new(config),
+            state: Mutex::new(state),
+            index: RwLock::new(index),
+            status: RwLock::new(status),
+            sync_lock: tokio::sync::Mutex::new(()),
+            events,
+            watch_dirs: Mutex::new(Vec::new()),
+        }))
+    }
+
+    pub fn paths(&self) -> &AppPaths {
+        &self.paths
+    }
+
+    pub fn config(&self) -> AgentConfig {
+        self.config.read().unwrap().clone()
+    }
+
+    pub fn update_config(&self, f: impl FnOnce(&mut AgentConfig)) -> Result<AgentConfig> {
+        let cfg = {
+            let mut c = self.config.write().unwrap();
+            f(&mut c);
+            c.clone()
+        };
+        self.paths.save_config(&cfg)?;
+        self.patch_status(|s| {
+            s.paired = cfg.is_paired();
+            s.paused = cfg.paused;
+            s.server_url = cfg.server_url.clone();
+            s.device_name = cfg.device_name.clone();
+            if !cfg.is_paired() {
+                s.phase = Phase::Unpaired;
+            } else if cfg.paused {
+                s.phase = Phase::Paused;
+            } else if matches!(s.phase, Phase::Unpaired | Phase::Paused) {
+                s.phase = Phase::Idle;
+            }
+            for src in &mut s.sources {
+                src.mode = cfg.source_modes.get(&src.id).copied().unwrap_or(src.default_mode);
+            }
+        });
+        Ok(cfg)
+    }
+
+    pub fn status(&self) -> EngineStatus {
+        self.status.read().unwrap().clone()
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<EngineStatus> {
+        self.events.subscribe()
+    }
+
+    fn patch_status(&self, f: impl FnOnce(&mut EngineStatus)) {
+        let snapshot = {
+            let mut s = self.status.write().unwrap();
+            f(&mut s);
+            s.clone()
+        };
+        let _ = self.events.send(snapshot);
+    }
+
+    fn progress(&self, text: Option<String>) {
+        self.patch_status(|s| s.progress = text);
+    }
+
+    pub fn client(&self) -> Option<Client> {
+        let cfg = self.config.read().unwrap();
+        Some(Client::new(cfg.server_url.as_deref()?, Some(cfg.token.clone()?)))
+    }
+
+    /// Directories worth watching for changes (static parts of the save patterns).
+    pub fn watch_dirs(&self) -> Vec<std::path::PathBuf> {
+        self.watch_dirs.lock().unwrap().clone()
+    }
+
+    pub fn set_watching(&self, n: u32) {
+        self.patch_status(|s| s.watching = n);
+    }
+
+    // ---- pairing ------------------------------------------------------------
+
+    /// Pairs with a server using a pairing code or the admin password.
+    pub async fn pair(&self, server: &str, secret: &str, device_name: Option<String>) -> Result<PairResponse> {
+        let url = normalize_server_url(server);
+        let client = Client::new(&url, None);
+        let info = client.info().await.map_err(|e| anyhow!("{e}"))?;
+        if info.needs_setup {
+            return Err(anyhow!("open {url} in a browser first and set the admin password"));
+        }
+        let secret = secret.trim();
+        let cleaned: String = secret.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let looks_like_code = cleaned.len() == 6 && secret.len() <= 8;
+        let name = device_name.unwrap_or_else(|| self.config().device_name);
+        let req = PairRequest {
+            code: looks_like_code.then(|| cleaned.to_uppercase()),
+            password: (!looks_like_code).then(|| secret.to_string()),
+            name: name.clone(),
+            platform: platform(),
+            version: Some(crate::VERSION.to_string()),
+        };
+        let resp = client.pair(&req).await.map_err(|e| match e {
+            ApiError::Unauthorized => anyhow!("wrong or expired pairing code / password"),
+            e => anyhow!("{e}"),
+        })?;
+        self.update_config(|c| {
+            c.server_url = Some(url.clone());
+            c.token = Some(resp.token.clone());
+            c.device_id = Some(resp.device_id.clone());
+            c.device_name = name;
+        })?;
+        {
+            let mut st = self.state.lock().unwrap();
+            st.sources.clear();
+            st.server_name = Some(resp.server_name.clone());
+        }
+        self.save_state();
+        self.patch_status(|s| {
+            s.server_name = Some(resp.server_name.clone());
+            s.phase = Phase::Idle;
+            s.last_error = None;
+        });
+        Ok(resp)
+    }
+
+    pub fn unpair(&self) -> Result<()> {
+        self.update_config(|c| {
+            c.token = None;
+            c.device_id = None;
+        })?;
+        self.state.lock().unwrap().sources.clear();
+        self.save_state();
+        Ok(())
+    }
+
+    pub fn set_source_mode(&self, source_id: &str, mode: Option<SyncMode>) -> Result<()> {
+        self.update_config(|c| match mode {
+            Some(m) => {
+                c.source_modes.insert(source_id.to_string(), m);
+            }
+            None => {
+                c.source_modes.remove(source_id);
+            }
+        })?;
+        Ok(())
+    }
+
+    // ---- state ----------------------------------------------------------------
+
+    fn save_state(&self) {
+        let bytes = {
+            let st = self.state.lock().unwrap();
+            serde_json::to_vec(&*st)
+        };
+        if let Ok(bytes) = bytes {
+            if let Err(e) = crate::config::write_private(&self.paths.state_file, &bytes) {
+                tracing::warn!("could not save state: {e}");
+            }
+        }
+    }
+
+    fn memory(&self, id: &str) -> SourceMemory {
+        self.state.lock().unwrap().sources.get(id).cloned().unwrap_or_default()
+    }
+
+    fn remember(&self, id: &str, game_id: &str, snapshot: Option<String>, digest: String) {
+        let mut st = self.state.lock().unwrap();
+        st.sources.insert(
+            id.to_string(),
+            SourceMemory { game_id: Some(game_id.into()), base_snapshot: snapshot, base_digest: Some(digest), last_sync: Some(now_ms()) },
+        );
+    }
+
+    // ---- game database ----------------------------------------------------------
+
+    async fn refresh_index(&self, client: &Client) {
+        let (etag, checked) = {
+            let st = self.state.lock().unwrap();
+            (st.ludusavi_etag.clone(), st.ludusavi_checked)
+        };
+        let have = self.index.read().unwrap().is_some();
+        if have && now_ms() - checked < 12 * 3600 * 1000 {
+            return;
+        }
+        let etag = if have { etag } else { None };
+        match client.ludusavi(etag.as_deref()).await {
+            Ok(Some((bytes, new_etag))) => match LudusaviIndex::from_compressed(&bytes) {
+                Ok(index) => {
+                    let _ = std::fs::create_dir_all(&self.paths.cache_dir);
+                    let _ = std::fs::write(self.paths.cache_dir.join("ludusavi.json.zst"), &bytes);
+                    *self.index.write().unwrap() = Some(Arc::new(index));
+                    let mut st = self.state.lock().unwrap();
+                    st.ludusavi_etag = new_etag;
+                    st.ludusavi_checked = now_ms();
+                }
+                Err(e) => tracing::warn!("invalid game database from server: {e}"),
+            },
+            Ok(None) => self.state.lock().unwrap().ludusavi_checked = now_ms(),
+            Err(e) => tracing::debug!("game database not available yet: {e}"),
+        }
+    }
+
+    /// Scans this machine without talking to the server.
+    pub async fn scan(&self) -> Vec<DetectedSource> {
+        let cfg = self.config();
+        let index = self.index.read().unwrap().clone();
+        tokio::task::spawn_blocking(move || adapters::scan_all(&cfg, index.as_deref())).await.unwrap_or_default()
+    }
+
+    // ---- sync -------------------------------------------------------------------
+
+    pub async fn sync(&self, filter: SyncFilter) -> Result<SyncReport> {
+        let _guard = self.sync_lock.lock().await;
+        let cfg = self.config();
+        if !cfg.is_paired() {
+            self.patch_status(|s| s.phase = Phase::Unpaired);
+            return Err(anyhow!("this device is not paired with a SaveSync server yet"));
+        }
+        if cfg.paused && filter == SyncFilter::All {
+            self.patch_status(|s| s.phase = Phase::Paused);
+            return Ok(SyncReport::default());
+        }
+        let client = self.client().context("not paired")?;
+        self.patch_status(|s| {
+            s.phase = Phase::Syncing;
+            s.progress = Some("Looking for saves…".into());
+        });
+
+        let result = self.sync_inner(&cfg, &client, &filter).await;
+        let now = now_ms();
+        match &result {
+            Ok((report, statuses)) => {
+                let statuses = statuses.clone();
+                let report = report.clone();
+                self.patch_status(move |s| {
+                    s.phase = if cfg.paused { Phase::Paused } else { Phase::Idle };
+                    s.last_run = Some(now);
+                    s.last_error = None;
+                    s.progress = None;
+                    if filter == SyncFilter::All {
+                        s.sources = statuses;
+                    } else {
+                        for st in statuses {
+                            match s.sources.iter_mut().find(|x| x.id == st.id) {
+                                Some(x) => *x = st,
+                                None => s.sources.push(st),
+                            }
+                        }
+                    }
+                    s.report = Some(report);
+                });
+            }
+            Err(e) => {
+                let offline = e.downcast_ref::<ApiError>().is_some_and(|e| e.is_offline());
+                let msg = e.to_string();
+                self.patch_status(move |s| {
+                    s.phase = if offline { Phase::Offline } else { Phase::Error };
+                    s.last_error = Some(msg);
+                    s.progress = None;
+                });
+            }
+        }
+        self.save_state();
+        result.map(|(r, _)| r)
+    }
+
+    async fn sync_inner(&self, cfg: &AgentConfig, client: &Client, filter: &SyncFilter) -> Result<(SyncReport, Vec<SourceStatus>)> {
+        let games = client.games().await?;
+        self.refresh_index(client).await;
+        let index = self.index.read().unwrap().clone();
+
+        let cfg2 = cfg.clone();
+        let games2 = games.clone();
+        let (local, candidates) = tokio::task::spawn_blocking(move || {
+            let local = adapters::scan_all(&cfg2, index.as_deref());
+            let local_keys: HashSet<&String> = local.iter().flat_map(|s| s.identity.keys.iter()).collect();
+            let unmatched: Vec<Game> =
+                games2.iter().filter(|g| !g.keys.iter().any(|k| local_keys.contains(k))).cloned().collect();
+            let candidates = adapters::candidates(&cfg2, index.as_deref(), &unmatched);
+            (local, candidates)
+        })
+        .await?;
+
+        // Remember which directories to watch.
+        {
+            let mut dirs: Vec<std::path::PathBuf> = local.iter().flat_map(watch_dirs_of).collect();
+            dirs.sort();
+            dirs.dedup();
+            *self.watch_dirs.lock().unwrap() = dirs;
+        }
+
+        let mut by_key: HashMap<&str, usize> = HashMap::new();
+        for (i, g) in games.iter().enumerate() {
+            for k in &g.keys {
+                by_key.insert(k.as_str(), i);
+            }
+        }
+        let mut work: Vec<(DetectedSource, Option<String>)> = local
+            .into_iter()
+            .map(|s| {
+                let gid = s.identity.keys.iter().find_map(|k| by_key.get(k.as_str())).map(|&i| games[i].id.clone());
+                (s, gid)
+            })
+            .collect();
+        work.extend(candidates.into_iter().map(|(gid, s)| (s, Some(gid))));
+
+        work.retain(|(s, gid)| match filter {
+            SyncFilter::All => true,
+            SyncFilter::Game(g) => gid.as_deref() == Some(g.as_str()),
+            SyncFilter::Source(id) => &s.id == id,
+        });
+
+        let mut games: HashMap<String, Game> = games.into_iter().map(|g| (g.id.clone(), g)).collect();
+        let mut report = SyncReport::default();
+        let mut statuses = Vec::new();
+        let total = work.len();
+        for (i, (src, gid)) in work.into_iter().enumerate() {
+            let mode = cfg.source_modes.get(&src.id).copied().unwrap_or(src.default_mode);
+            self.progress(Some(format!("{} ({}/{})", src.identity.title, i + 1, total)));
+            let mut status = SourceStatus {
+                id: src.id.clone(),
+                game_id: gid.clone(),
+                title: gid.as_ref().and_then(|g| games.get(g)).map(|g| g.title.clone()).unwrap_or(src.identity.title.clone()),
+                system: src.identity.system.clone(),
+                kind: src.kind.clone(),
+                label: src.label.clone(),
+                root: src.display_root.clone(),
+                mode,
+                default_mode: src.default_mode,
+                state: SourceState::Synced,
+                message: None,
+                last_sync: self.memory(&src.id).last_sync,
+                files: 0,
+                size: 0,
+                potential: src.potential,
+            };
+            if mode == SyncMode::Off {
+                status.state = SourceState::Off;
+                statuses.push(status);
+                continue;
+            }
+            let game = gid.as_ref().and_then(|g| games.get(g)).cloned();
+            match self.sync_source(cfg, client, &src, game, mode, &mut status).await {
+                Ok(Some(updated)) => {
+                    status.game_id = Some(updated.id.clone());
+                    status.title = updated.title.clone();
+                    games.insert(updated.id.clone(), updated);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    if let Some(api) = e.downcast_ref::<ApiError>() {
+                        if api.is_offline() || matches!(api, ApiError::Unauthorized) {
+                            return Err(e);
+                        }
+                    }
+                    tracing::warn!("{}: {e:#}", src.identity.title);
+                    status.state = SourceState::Error;
+                    status.message = Some(format!("{e:#}"));
+                }
+            }
+            match status.state {
+                SourceState::Uploaded => report.uploaded += 1,
+                SourceState::Downloaded => report.downloaded += 1,
+                SourceState::Conflict => report.conflicts += 1,
+                SourceState::Error => report.errors += 1,
+                _ => report.unchanged += 1,
+            }
+            if matches!(status.state, SourceState::Uploaded | SourceState::Downloaded | SourceState::Conflict) {
+                report.titles_changed.push(status.title.clone());
+                status.last_sync = Some(now_ms());
+            }
+            statuses.push(status);
+        }
+        self.prune_hash_cache(&statuses);
+        statuses.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        Ok((report, statuses))
+    }
+
+    /// Syncs one source; returns the game if it changed on the server.
+    async fn sync_source(
+        &self,
+        cfg: &AgentConfig,
+        client: &Client,
+        src: &DetectedSource,
+        game: Option<Game>,
+        mode: SyncMode,
+        status: &mut SourceStatus,
+    ) -> Result<Option<Game>> {
+        let matcher = src.matcher()?;
+        let local = self.collect_hashed(src).await?;
+        status.files = local.len() as u32;
+        status.size = local.iter().map(|h| h.entry.size).sum();
+        let local_entries: Vec<FileEntry> = local.iter().map(|h| h.entry.clone()).collect();
+        let local_digest = manifest_digest(&local_entries);
+        let report = src.report(mode);
+
+        // Find or create the game on the server and make sure it knows this source.
+        let my_device = cfg.device_id.clone().unwrap_or_default();
+        let mut changed_game = None;
+        let mut game = match game {
+            Some(g) => g,
+            None if local_entries.is_empty() => {
+                status.state = SourceState::Empty;
+                return Ok(None);
+            }
+            None => {
+                let g = client.resolve(&ResolveRequest { identity: src.identity.clone(), source: report.clone() }).await?;
+                changed_game = Some(g.clone());
+                g
+            }
+        };
+        let registered = game.sources.iter().any(|s| s.local_id == src.id && s.device_id == my_device && s.mode == mode);
+        if !registered && !(src.potential && local_entries.is_empty()) {
+            game = client.resolve(&ResolveRequest { identity: src.identity.clone(), source: report.clone() }).await?;
+            changed_game = Some(game.clone());
+        }
+
+        let mut memory = self.memory(&src.id);
+        if memory.game_id.as_deref() != Some(game.id.as_str()) {
+            // First sync of this source, or games were merged on the server.
+            memory = SourceMemory::default();
+        }
+
+        // The remote side: the files of the current checkpoint this source owns.
+        let head_detail = match &game.head {
+            Some(h) if memory.base_snapshot.as_deref() != Some(h.as_str()) => Some(client.snapshot(&game.id, h).await?),
+            _ => None,
+        };
+        let remote_digest = match (&game.head, &head_detail) {
+            (None, _) => None,
+            (Some(_), Some(d)) => Some(manifest_digest(d.files.iter().filter(|f| matcher.is_match(&f.path)))),
+            (Some(_), None) => memory.base_digest.clone(),
+        };
+        let empty = manifest_digest([]);
+        let remote_present = remote_digest.as_ref().is_some_and(|d| d != &empty);
+        let local_empty = local_entries.is_empty();
+
+        if remote_present && remote_digest.as_deref() == Some(local_digest.as_str()) {
+            self.remember(&src.id, &game.id, game.head.clone(), local_digest);
+            status.state = SourceState::Synced;
+            return Ok(changed_game);
+        }
+        if local_empty && !remote_present {
+            status.state = SourceState::Empty;
+            return Ok(changed_game);
+        }
+
+        let base = memory.base_digest.as_deref();
+        let local_changed = base != Some(local_digest.as_str());
+        let remote_changed = base != remote_digest.as_deref();
+
+        enum Action {
+            Upload,
+            Download,
+            Conflict,
+        }
+        let action = if local_empty {
+            // Never upload "no save" over an existing one (fresh install, wiped prefix, …).
+            Action::Download
+        } else if !remote_present {
+            Action::Upload
+        } else {
+            match (local_changed, remote_changed) {
+                (true, false) => Action::Upload,
+                (false, true) => Action::Download,
+                _ => Action::Conflict,
+            }
+        };
+
+        match action {
+            Action::Upload => {
+                let snap = self.upload(client, src, &mut game, &local, &matcher, &report, SnapshotKind::Auto, None, true).await?;
+                self.remember(&src.id, &game.id, Some(snap.id.clone()), local_digest);
+                status.state = SourceState::Uploaded;
+                Ok(Some(game))
+            }
+            Action::Download => {
+                if mode != SyncMode::Sync {
+                    status.state = SourceState::Behind;
+                    status.message = Some("A newer save from another device is available (backup mode).".into());
+                    return Ok(changed_game);
+                }
+                let detail = match head_detail {
+                    Some(d) => d,
+                    None => client.snapshot(&game.id, game.head.as_deref().unwrap_or_default()).await?,
+                };
+                let digest = self.download(client, src, &detail, &local, &matcher).await?;
+                self.remember(&src.id, &game.id, Some(detail.snapshot.id.clone()), digest);
+                let _ = client
+                    .report("download", Some(&game.id), &format!("{} downloaded the latest save ({})", cfg.device_name, src.label))
+                    .await;
+                status.state = SourceState::Downloaded;
+                Ok(changed_game)
+            }
+            Action::Conflict => {
+                let detail = match head_detail {
+                    Some(d) => d,
+                    None => client.snapshot(&game.id, game.head.as_deref().unwrap_or_default()).await?,
+                };
+                let local_newest = local.iter().map(|h| h.entry.mtime).max().unwrap_or(0);
+                let mut remote_newest = detail
+                    .files
+                    .iter()
+                    .filter(|f| matcher.is_match(&f.path))
+                    .map(|f| f.mtime)
+                    .max()
+                    .unwrap_or(detail.snapshot.created_at);
+                // A restored checkpoint carries old file times but was chosen just now.
+                if matches!(detail.snapshot.kind, SnapshotKind::Restore | SnapshotKind::Manual) {
+                    remote_newest = remote_newest.max(detail.snapshot.created_at);
+                }
+                status.state = SourceState::Conflict;
+                if local_newest >= remote_newest {
+                    let label = format!("Conflict resolved: kept the newer save from {}", cfg.device_name);
+                    let snap = self.upload(client, src, &mut game, &local, &matcher, &report, SnapshotKind::Auto, Some(label), true).await?;
+                    self.remember(&src.id, &game.id, Some(snap.id.clone()), local_digest);
+                    status.message = Some("Both sides changed; this device had the newer save. The other one is kept in the history.".into());
+                } else {
+                    let label = format!("Conflict: older save from {} (kept for safety)", cfg.device_name);
+                    self.upload(client, src, &mut game, &local, &matcher, &report, SnapshotKind::Conflict, Some(label), false).await?;
+                    if mode == SyncMode::Sync {
+                        let digest = self.download(client, src, &detail, &local, &matcher).await?;
+                        self.remember(&src.id, &game.id, Some(detail.snapshot.id.clone()), digest);
+                    } else {
+                        self.remember(&src.id, &game.id, None, local_digest);
+                    }
+                    status.message = Some("Both sides changed; another device had the newer save. This device's save was kept as a conflict checkpoint.".into());
+                }
+                let _ = client
+                    .report("conflict", Some(&game.id), &format!("Conflict on {} ({}) resolved, nothing lost", cfg.device_name, src.label))
+                    .await;
+                Ok(Some(game))
+            }
+        }
+    }
+
+    async fn collect_hashed(&self, src: &DetectedSource) -> Result<Vec<Hashed>> {
+        let src2 = src.clone();
+        let files = tokio::task::spawn_blocking(move || src2.collect()).await??;
+        let cache: HashMap<String, HashEntry> = {
+            let st = self.state.lock().unwrap();
+            files
+                .iter()
+                .filter_map(|f| {
+                    let key = f.abs.to_string_lossy().into_owned();
+                    st.hashes.get(&key).filter(|h| h.size == f.size && h.mtime == f.mtime).map(|h| (key, h.clone()))
+                })
+                .collect()
+        };
+        let hashed = tokio::task::spawn_blocking(move || -> Result<Vec<Hashed>> {
+            files
+                .into_iter()
+                .map(|file| {
+                    let key = file.abs.to_string_lossy().into_owned();
+                    let hash = match cache.get(&key) {
+                        Some(h) => h.hash.clone(),
+                        None => hash_file(&file.abs)?,
+                    };
+                    let entry = FileEntry { path: file.canonical.clone(), size: file.size, hash, mtime: file.mtime };
+                    Ok(Hashed { file, entry })
+                })
+                .collect()
+        })
+        .await??;
+        let mut st = self.state.lock().unwrap();
+        for h in &hashed {
+            st.hashes.insert(
+                h.file.abs.to_string_lossy().into_owned(),
+                HashEntry { size: h.entry.size, mtime: h.entry.mtime, hash: h.entry.hash.clone() },
+            );
+        }
+        Ok(hashed)
+    }
+
+    fn prune_hash_cache(&self, _statuses: &[SourceStatus]) {
+        let mut st = self.state.lock().unwrap();
+        if st.hashes.len() > 200_000 {
+            st.hashes.clear();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn upload(
+        &self,
+        client: &Client,
+        src: &DetectedSource,
+        game: &mut Game,
+        local: &[Hashed],
+        matcher: &Matcher,
+        report: &SourceReport,
+        kind: SnapshotKind,
+        label: Option<String>,
+        make_head: bool,
+    ) -> Result<Snapshot> {
+        self.progress(Some(format!("Uploading {}", game.title)));
+        // Upload missing file contents first.
+        let mut hashes: Vec<String> = local.iter().map(|h| h.entry.hash.clone()).collect();
+        hashes.sort();
+        hashes.dedup();
+        let missing: HashSet<String> = client.missing_blobs(hashes).await?.into_iter().collect();
+        let mut done = HashSet::new();
+        for h in local {
+            if !missing.contains(&h.entry.hash) || !done.insert(h.entry.hash.clone()) {
+                continue;
+            }
+            let path = h.file.abs.clone();
+            let data = tokio::task::spawn_blocking(move || std::fs::read(path)).await??;
+            if blake3::hash(&data).to_hex().as_str() != h.entry.hash {
+                return Err(anyhow!("{} changed while syncing, will retry", h.file.abs.display()));
+            }
+            client.put_blob(&h.entry.hash, data).await?;
+        }
+
+        for _ in 0..4 {
+            // Keep files of other sources (other emulators/launchers of the same game).
+            let mut files: Vec<FileEntry> = match &game.head {
+                Some(head) => client.snapshot(&game.id, head).await?.files.into_iter().filter(|f| !matcher.is_match(&f.path)).collect(),
+                None => Vec::new(),
+            };
+            files.extend(local.iter().map(|h| h.entry.clone()));
+            let req = CreateSnapshotRequest {
+                parent: game.head.clone(),
+                files,
+                kind,
+                label: label.clone(),
+                source: Some(report.clone()),
+                make_head,
+            };
+            match client.create_snapshot(&game.id, &req).await {
+                Ok(snap) => {
+                    if make_head {
+                        game.head = Some(snap.id.clone());
+                    }
+                    return Ok(snap);
+                }
+                Err(ApiError::Conflict { head }) => {
+                    tracing::info!("{}: head moved, retrying", src.identity.title);
+                    game.head = head;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(anyhow!("the save kept changing on the server, try again"))
+    }
+
+    /// Writes the owned part of a checkpoint to disk. Returns the digest of what is now local.
+    async fn download(&self, client: &Client, src: &DetectedSource, detail: &SnapshotDetail, local: &[Hashed], matcher: &Matcher) -> Result<String> {
+        self.progress(Some(format!("Downloading {}", src.identity.title)));
+        let wanted: Vec<FileEntry> = detail.files.iter().filter(|f| matcher.is_match(&f.path)).cloned().collect();
+        let local_by_path: HashMap<&str, &Hashed> = local.iter().map(|h| (h.entry.path.as_str(), h)).collect();
+        let mut resolver = CiResolver::new(src.case_insensitive);
+        let mut written = Vec::new();
+
+        for f in &wanted {
+            if local_by_path.get(f.path.as_str()).is_some_and(|h| h.entry.hash == f.hash) {
+                continue;
+            }
+            let target = match local_by_path.get(f.path.as_str()) {
+                Some(h) => h.file.abs.clone(),
+                None => fsglob::to_local(&src.roots, &f.path, &mut resolver)
+                    .with_context(|| format!("cannot place {} on this device", f.path))?,
+            };
+            let data = client.get_blob(&f.hash).await?;
+            if blake3::hash(&data).to_hex().as_str() != f.hash {
+                return Err(anyhow!("corrupted download for {}", f.path));
+            }
+            let mtime = f.mtime;
+            let t = target.clone();
+            tokio::task::spawn_blocking(move || write_atomic(&t, &data, mtime)).await??;
+            written.push((target, f.clone()));
+        }
+        // Remove files that no longer exist in the checkpoint (only inside this source).
+        let wanted_paths: HashSet<&str> = wanted.iter().map(|f| f.path.as_str()).collect();
+        for h in local {
+            if !wanted_paths.contains(h.entry.path.as_str()) {
+                if let Err(e) = std::fs::remove_file(&h.file.abs) {
+                    tracing::warn!("could not remove {}: {e}", h.file.abs.display());
+                }
+            }
+        }
+        let mut st = self.state.lock().unwrap();
+        for (path, f) in written {
+            let mtime = std::fs::metadata(&path).map(|m| fsglob::mtime_ms(&m)).unwrap_or(f.mtime);
+            st.hashes.insert(path.to_string_lossy().into_owned(), HashEntry { size: f.size, mtime, hash: f.hash.clone() });
+        }
+        Ok(manifest_digest(&wanted))
+    }
+}
+
+pub fn hash_file(path: &Path) -> Result<String> {
+    let mut f = std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut h = blake3::Hasher::new();
+    std::io::copy(&mut f, &mut h)?;
+    Ok(h.finalize().to_hex().to_string())
+}
+
+fn write_atomic(target: &Path, data: &[u8], mtime_ms: i64) -> Result<()> {
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp_name = target.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    tmp_name.push(fsglob::TEMP_SUFFIX);
+    let tmp = target.with_file_name(tmp_name);
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        if mtime_ms > 0 {
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(mtime_ms as u64);
+            let _ = f.set_times(std::fs::FileTimes::new().set_modified(t));
+        }
+    }
+    std::fs::rename(&tmp, target)?;
+    Ok(())
+}
+
+/// Folders to watch for a source: the fixed part of each pattern, never a whole root like AppData.
+fn watch_dirs_of(src: &DetectedSource) -> Vec<std::path::PathBuf> {
+    adapters::static_dirs(src)
+}

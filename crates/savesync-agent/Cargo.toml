@@ -1,0 +1,21 @@
+[package]
+name = "savesync-agent"
+description = "SaveSync command line agent and background daemon (also used by the Steam Deck plugin)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "savesync"
+path = "src/main.rs"
+
+[dependencies]
+savesync-core = { path = "../savesync-core" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+axum.workspace = true
+clap = { version = "4", features = ["derive"] }

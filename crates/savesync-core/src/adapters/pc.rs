@@ -1,0 +1,353 @@
+//! PC games outside of Steam: Hydra Launcher, AnkerGames, Heroic, Lutris, Bottles,
+//! plain Wine and non-Steam shortcuts on the Steam Deck.
+//!
+//! Save locations come from the Ludusavi manifest, so this works no matter which
+//! launcher installed a game. Games from repack launchers often use a Steam
+//! emulator whose `remote` folder has the same layout as Steam Cloud; those map
+//! to `<steamRemote>` and merge with the real Steam copy of the game.
+
+use super::{
+    is_wine_prefix, ludusavi_patterns, native_os, native_roots, source_id, wine_roots, DetectedSource, PathCtx, ScanContext,
+};
+use crate::fsglob::{self, CiResolver, RootMap};
+use crate::ludusavi::LudusaviGame;
+use crate::model::{Game, GameIdentity, SyncMode};
+use crate::names::{normalize_title, title_key};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+/// Steam emulators used by repacks: (label, folder holding `<appid>/remote`).
+const STEAM_EMUS: &[(&str, &str)] = &[
+    ("Goldberg", "<winAppData>/Goldberg SteamEmu Saves"),
+    ("GSE", "<winAppData>/GSE Saves"),
+    ("CODEX", "<winPublic>/Documents/Steam/CODEX"),
+    ("RUNE", "<winPublic>/Documents/Steam/RUNE"),
+    ("CODEX", "<winAppData>/Steam/CODEX"),
+    ("EMPRESS", "<winAppData>/EMPRESS"),
+];
+
+/// Launchers we can attribute games to: (id, label).
+pub const LAUNCHERS: &[(&str, &str)] = &[("hydra", "Hydra"), ("ankergames", "AnkerGames")];
+
+fn launcher_label(id: &str) -> &str {
+    LAUNCHERS.iter().find(|(i, _)| *i == id).map(|(_, l)| *l).unwrap_or(id)
+}
+
+/// Library folders per launcher: configured ones plus a few common defaults.
+fn library_dirs(ctx: &ScanContext) -> Vec<(String, PathBuf)> {
+    let home = &ctx.home;
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for (id, dirs) in &ctx.config.library_dirs {
+        out.extend(dirs.iter().map(|d| (id.clone(), d.clone())));
+    }
+    // Hydra downloads into the system "Downloads" folder unless changed.
+    let hydra_installed = dirs::config_dir().map(|d| d.join("hydralauncher").is_dir()).unwrap_or(false);
+    if hydra_installed && !ctx.config.library_dirs.contains_key("hydra") {
+        if let Some(dl) = dirs::download_dir() {
+            out.push(("hydra".into(), dl));
+        }
+    }
+    if !ctx.config.library_dirs.contains_key("ankergames") {
+        for d in [home.join("AnkerGames"), home.join("Games/AnkerGames"), PathBuf::from("C:\\AnkerGames"), PathBuf::from("D:\\AnkerGames")] {
+            out.push(("ankergames".into(), d));
+        }
+    }
+    out.retain(|(_, d)| d.is_dir());
+    out
+}
+
+struct LibraryGame<'a> {
+    launcher: String,
+    base: PathBuf,
+    dir_name: String,
+    entry: &'a LudusaviGame,
+}
+
+fn library_games<'a>(ctx: &'a ScanContext) -> Vec<LibraryGame<'a>> {
+    let Some(index) = ctx.index.as_ref() else { return Vec::new() };
+    let mut out = Vec::new();
+    for (launcher, dir) in library_dirs(ctx) {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.filter_map(|e| e.ok()) {
+            if !e.path().is_dir() {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let entry = index.by_install_dir(&name).into_iter().next().or_else(|| index.by_title(&name));
+            if let Some(entry) = entry {
+                out.push(LibraryGame { launcher: launcher.clone(), base: e.path(), dir_name: name, entry });
+            }
+        }
+    }
+    out
+}
+
+fn identity(entry: &LudusaviGame) -> GameIdentity {
+    let mut keys = vec![format!("ludusavi:{}", normalize_title(&entry.name))];
+    if let Some(id) = entry.steam {
+        keys.push(format!("steam:{id}"));
+    }
+    keys.push(title_key("pc", &entry.name));
+    GameIdentity { keys, title: entry.name.clone(), system: "pc".into(), steam_appid: entry.steam, title_is_guess: false }
+}
+
+/// Wine prefixes on this machine: (label, prefix).
+fn wine_prefixes(ctx: &ScanContext) -> Vec<(String, PathBuf)> {
+    if cfg!(windows) {
+        return Vec::new();
+    }
+    let home = &ctx.home;
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    let children = |dir: PathBuf| -> Vec<PathBuf> {
+        std::fs::read_dir(dir).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default()
+    };
+    out.push(("Wine".into(), home.join(".wine")));
+    for p in children(home.join("Games")) {
+        out.push(("Lutris".into(), p.clone()));
+        out.push(("Lutris".into(), p.join("prefix")));
+    }
+    for p in children(home.join("Games/Heroic/Prefixes/default")).into_iter().chain(children(home.join("Games/Heroic/Prefixes"))) {
+        out.push(("Heroic".into(), p.clone()));
+        out.push(("Heroic".into(), p.join("pfx")));
+    }
+    for p in children(home.join(".local/share/bottles/bottles"))
+        .into_iter()
+        .chain(children(home.join(".var/app/com.usebottles.bottles/data/bottles/bottles")))
+    {
+        out.push(("Bottles".into(), p));
+    }
+    for (label, roots) in [
+        ("Hydra", vec![home.join(".local/share/hydralauncher"), home.join(".config/hydralauncher")]),
+        ("AnkerGames", vec![home.join(".local/share/ankergames"), home.join(".config/ankergames"), home.join("AnkerGames")]),
+    ] {
+        for r in roots {
+            for e in walkdir::WalkDir::new(r).max_depth(4).into_iter().filter_map(|e| e.ok()) {
+                if e.file_type().is_dir() && e.file_name() == "drive_c" {
+                    if let Some(p) = e.path().parent() {
+                        out.push((label.into(), p.to_path_buf()));
+                    }
+                }
+            }
+        }
+    }
+    // Non-Steam games added to Steam (common on the Steam Deck) run in their own Proton prefix.
+    let installed = ctx.installed_steam_ids();
+    for install in &ctx.steam {
+        for (id, pfx) in install.all_prefixes() {
+            if !installed.contains(&id) {
+                out.push(("Non-Steam (Proton)".into(), pfx));
+            }
+        }
+    }
+    for p in &ctx.config.extra_prefixes {
+        out.push(("Wine".into(), p.clone()));
+    }
+    let mut seen = HashSet::new();
+    out.retain(|(_, p)| is_wine_prefix(p) && seen.insert(std::fs::canonicalize(p).unwrap_or(p.clone())));
+    out
+}
+
+/// One scanning context: native Windows, native Linux/macOS or a Wine prefix.
+struct Context {
+    os: &'static str,
+    label: String,
+    key: String,
+    roots: RootMap,
+    ci: bool,
+}
+
+fn contexts(ctx: &ScanContext) -> Vec<Context> {
+    let mut out = vec![Context {
+        os: native_os(),
+        label: "PC".into(),
+        key: "native".into(),
+        roots: native_roots(&ctx.home),
+        ci: cfg!(windows),
+    }];
+    for (label, pfx) in wine_prefixes(ctx) {
+        out.push(Context { os: "windows", key: pfx.display().to_string(), label, roots: wine_roots(&pfx), ci: true });
+    }
+    out
+}
+
+pub fn scan(ctx: &ScanContext) -> Vec<DetectedSource> {
+    let mut out = Vec::new();
+    let installed_steam = ctx.installed_steam_ids();
+    let library = library_games(ctx);
+    let attribution: HashMap<String, &str> =
+        library.iter().map(|g| (normalize_title(&g.entry.name), launcher_label(&g.launcher))).collect();
+
+    for c in contexts(ctx) {
+        let mut resolver = CiResolver::new(c.ci);
+        out.extend(scan_steam_emus(&c, &mut resolver, ctx));
+
+        let Some(index) = ctx.index.as_ref() else { continue };
+        for entry in &index.index.games {
+            if entry.steam.is_some_and(|id| installed_steam.contains(&id)) {
+                continue; // handled by the Steam adapter
+            }
+            let pctx = PathCtx { os: c.os, roots: &c.roots, steam_id: entry.steam, install_dir_name: None };
+            let patterns = ludusavi_patterns(&entry.files, &pctx);
+            if patterns.is_empty() {
+                continue;
+            }
+            match fsglob::collect_with(&mut resolver, &c.roots, &patterns) {
+                Ok(files) if !files.is_empty() => {
+                    if files.iter().all(|f| ctx.claimed.iter().any(|d| f.abs.starts_with(d))) {
+                        continue;
+                    }
+                }
+                _ => continue,
+            }
+            let launcher = attribution.get(&normalize_title(&entry.name)).copied();
+            let label = match (launcher, c.label.as_str()) {
+                (Some(l), "PC") => l.to_string(),
+                (Some(l), other) => format!("{l} ({other})"),
+                (None, other) => other.to_string(),
+            };
+            out.push(DetectedSource {
+                id: source_id(&["pc", &entry.name, &c.key]),
+                identity: identity(entry),
+                kind: if c.key == "native" { "pc".into() } else { "wine".into() },
+                label,
+                display_root: if c.key == "native" { "This PC".into() } else { c.key.clone() },
+                roots: c.roots.clone(),
+                patterns,
+                case_insensitive: c.ci,
+                default_mode: SyncMode::Sync,
+                potential: false,
+            });
+        }
+    }
+
+    // Saves inside the game folder (`<base>`) of games in launcher libraries.
+    for g in &library {
+        if g.entry.steam.is_some_and(|id| installed_steam.contains(&id)) {
+            continue;
+        }
+        let mut roots = RootMap::new();
+        roots.insert("<base>".into(), g.base.clone());
+        let pctx = PathCtx { os: "windows", roots: &roots, steam_id: g.entry.steam, install_dir_name: Some(&g.dir_name) };
+        let patterns = ludusavi_patterns(&g.entry.files, &pctx);
+        if patterns.is_empty() {
+            continue;
+        }
+        if !fsglob::collect(&roots, &patterns, true).map(|f| !f.is_empty()).unwrap_or(false) {
+            continue;
+        }
+        out.push(DetectedSource {
+            id: source_id(&["pc-base", &g.entry.name, &g.base.to_string_lossy()]),
+            identity: identity(g.entry),
+            kind: g.launcher.clone(),
+            label: launcher_label(&g.launcher).to_string(),
+            display_root: g.base.display().to_string(),
+            roots,
+            patterns,
+            case_insensitive: true,
+            default_mode: SyncMode::Sync,
+            potential: false,
+        });
+    }
+    out
+}
+
+fn scan_steam_emus(c: &Context, resolver: &mut CiResolver, ctx: &ScanContext) -> Vec<DetectedSource> {
+    let mut out = Vec::new();
+    for (emu, base) in STEAM_EMUS {
+        let Some((token, rest)) = fsglob::split_token(base) else { continue };
+        let Some(root) = c.roots.get(token) else { continue };
+        let comps: Vec<&str> = rest.split('/').collect();
+        let Some(dir) = resolver.resolve(root, &comps) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.filter_map(|e| e.ok()) {
+            let Ok(appid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
+            let remote = e.path().join("remote");
+            let has_files = walkdir::WalkDir::new(&remote).max_depth(8).into_iter().filter_map(|e| e.ok()).any(|e| e.file_type().is_file());
+            if !has_files {
+                continue;
+            }
+            out.push(emu_source(ctx, c, emu, appid, remote, false));
+        }
+    }
+    out
+}
+
+fn emu_source(ctx: &ScanContext, c: &Context, emu: &str, appid: u32, remote: PathBuf, potential: bool) -> DetectedSource {
+    let entry = ctx.index.as_ref().and_then(|i| i.by_steam(appid));
+    let (title, guess) = match entry {
+        Some(e) => (e.name.clone(), false),
+        None => (format!("Steam app {appid}"), true),
+    };
+    let mut keys = vec![format!("steam:{appid}")];
+    if let Some(e) = entry {
+        keys.push(format!("ludusavi:{}", normalize_title(&e.name)));
+    }
+    let mut roots = RootMap::new();
+    roots.insert("<steamRemote>".into(), remote.clone());
+    let label = if c.label == "PC" { format!("Steam emulator ({emu})") } else { format!("{emu} ({})", c.label) };
+    DetectedSource {
+        id: source_id(&["steam-emu", emu, &appid.to_string(), &c.key]),
+        identity: GameIdentity { keys, title, system: "pc".into(), steam_appid: Some(appid), title_is_guess: guess },
+        kind: "steam-emu".into(),
+        label,
+        display_root: remote.display().to_string(),
+        roots,
+        patterns: vec!["<steamRemote>".into()],
+        case_insensitive: c.ci,
+        default_mode: SyncMode::Sync,
+        potential,
+    }
+}
+
+/// A game from another device can land here when it is installed in a launcher
+/// library (Windows) or a Steam emulator already created its folder.
+pub fn candidate(ctx: &ScanContext, game: &Game) -> Option<DetectedSource> {
+    let index = ctx.index.as_ref()?;
+    let steam_id = game.keys.iter().find_map(|k| k.strip_prefix("steam:")?.parse::<u32>().ok());
+    let entry = steam_id.and_then(|id| index.by_steam(id)).or_else(|| index.by_title(&game.title));
+
+    // Steam emulator folder exists for this app id → restore into its `remote` folder.
+    if let Some(appid) = steam_id {
+        for c in contexts(ctx) {
+            let mut resolver = CiResolver::new(c.ci);
+            for (emu, base) in STEAM_EMUS {
+                let Some((token, rest)) = fsglob::split_token(base) else { continue };
+                let Some(root) = c.roots.get(token) else { continue };
+                let mut comps: Vec<&str> = rest.split('/').collect();
+                let id = appid.to_string();
+                comps.push(&id);
+                if let Some(dir) = resolver.resolve(root, &comps) {
+                    return Some(emu_source(ctx, &c, emu, appid, dir.join("remote"), true));
+                }
+            }
+        }
+    }
+
+    // Installed in a launcher library on Windows → native save locations.
+    let entry = entry?;
+    if !cfg!(windows) {
+        return None;
+    }
+    let lib = library_games(ctx).into_iter().find(|g| std::ptr::eq(g.entry, entry))?;
+    let mut roots = native_roots(&ctx.home);
+    roots.insert("<base>".into(), lib.base.clone());
+    let patterns = ludusavi_patterns(
+        &entry.files,
+        &PathCtx { os: "windows", roots: &roots, steam_id: entry.steam, install_dir_name: Some(&lib.dir_name) },
+    );
+    if patterns.is_empty() {
+        return None;
+    }
+    Some(DetectedSource {
+        id: source_id(&["pc", &entry.name, "native"]),
+        identity: identity(entry),
+        kind: "pc".into(),
+        label: launcher_label(&lib.launcher).to_string(),
+        display_root: lib.base.display().to_string(),
+        roots,
+        patterns,
+        case_insensitive: true,
+        default_mode: SyncMode::Sync,
+        potential: true,
+    })
+}

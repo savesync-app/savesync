@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = ["crates/savesync-core", "crates/savesync-server", "crates/savesync-agent"]
+# The desktop app (Rune) and the Steam Deck plugin live in their own repositories:
+# github.com/savesync-app/savesync-desktop and github.com/savesync-app/savesync-decky.
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+blake3 = "1"
+chrono = { version = "0.4", features = ["serde"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+zstd = "0.13"
+rand = "0.8"
+axum = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

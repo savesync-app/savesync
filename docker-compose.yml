@@ -1,0 +1,35 @@
+# SaveSync server
+#
+#   1. Pick the folder for your saves below (the line marked with ▶).
+#   2. docker compose up -d
+#   3. Open http://<your-server>:7283 and choose a password. Done.
+#
+services:
+  savesync:
+    image: ghcr.io/savesync-app/savesync:latest
+    # To build from source instead (inside a clone of this repository):
+    # build: .
+    container_name: savesync
+    restart: unless-stopped
+    ports:
+      - "7283:7283"
+    volumes:
+      # ▶ Folder on this server where all saves and their history are stored.
+      #   Change the left side, e.g. /mnt/storage/gamesaves:/data
+      - ./savesync-data:/data
+    environment:
+      TZ: Europe/Berlin
+      # The data folder will belong to this user/group (run `id` on the host to see yours).
+      PUID: 1000
+      PGID: 1000
+      # Checkpoints to keep. Pinned ones and the current save are always kept.
+      # These are defaults; you can change them in the web console too.
+      SAVESYNC_KEEP_LAST: 3     # the newest 3 saves of every game
+      SAVESYNC_KEEP_DAILY: 7    # plus the last save of each of the last 7 days
+      SAVESYNC_KEEP_WEEKLY: 4   # plus the last save of each of the last 4 weeks
+      # Optional:
+      # SAVESYNC_ADMIN_PASSWORD: change-me   # skips the first-run password page
+      # SAVESYNC_NAME: Home NAS              # shown in the apps
+      # SAVESYNC_MIRROR: "false"             # no plain copy of current saves in <data>/library
+      # SAVESYNC_STEAMGRIDDB_KEY: ...        # covers for non-Steam games (steamgriddb.com, free)
+      # SAVESYNC_METADATA: "false"           # no internet lookups (covers, names, save database)

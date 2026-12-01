@@ -1,0 +1,35 @@
+[package]
+name = "savesync-core"
+description = "Shared models, launcher adapters and the sync engine for SaveSync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["client"]
+# Everything a device needs: scanning, HTTP client, sync engine, file watcher.
+client = ["dep:reqwest", "dep:tokio", "dep:notify", "dep:globset", "dep:walkdir"]
+# Converting the upstream Ludusavi YAML manifest into our compact index (server side).
+manifest-build = ["dep:serde_yaml"]
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+blake3.workspace = true
+chrono.workspace = true
+zstd.workspace = true
+toml = "0.8"
+dirs = "5"
+
+reqwest = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+notify = { version = "6", optional = true }
+globset = { version = "0.4", optional = true }
+walkdir = { version = "2", optional = true }
+serde_yaml = { version = "0.9", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"

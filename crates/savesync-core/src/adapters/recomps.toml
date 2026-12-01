@@ -1,0 +1,46 @@
+# Recompiled / decompiled PC ports (the games you find in RecompLauncher) and
+# where they keep their saves.
+#
+# Add more without rebuilding: create `recomps.toml` next to your SaveSync
+# `config.toml` (Linux: ~/.config/savesync/, Windows: %APPDATA%\savesync\)
+# with entries in the same format. Entries with the same `id` override these.
+#
+# Tokens: <winAppData> <winLocalAppData> <winDocuments> <home> <xdgConfig> <xdgData>
+# A `*` component matches any folder (handy for Flatpak ids).
+#
+# `title` + `system` are used to merge the recomp with the same game played in an
+# emulator (e.g. RetroArch with saves sorted by core), so both show up as one game.
+
+[[recomp]]
+id = "zelda64recomp"
+name = "Zelda 64: Recompiled"
+title = "The Legend of Zelda: Majora's Mask"
+system = "n64"
+paths = [
+  "<winLocalAppData>/Zelda64Recompiled/saves",
+  "<xdgConfig>/Zelda64Recompiled/saves",
+  "<home>/.var/app/*/config/Zelda64Recompiled/saves",
+  "<home>/Library/Application Support/Zelda64Recompiled/saves",
+]
+
+[[recomp]]
+id = "unleashedrecomp"
+name = "Unleashed Recompiled"
+title = "Sonic Unleashed"
+system = "x360"
+paths = [
+  "<winAppData>/UnleashedRecomp/save",
+  "<xdgConfig>/UnleashedRecomp/save",
+  "<home>/.var/app/*/config/UnleashedRecomp/save",
+  "<home>/Library/Application Support/UnleashedRecomp/save",
+]
+
+# Template for your own entry:
+#
+# [[recomp]]
+# id = "my-port"
+# name = "My Port Recompiled"
+# title = "Original Game Title"
+# system = "n64"
+# paths = ["<winAppData>/MyPort/saves", "<xdgConfig>/MyPort/saves"]
+# patterns = ["*.bin"]   # optional, default: the whole folder
