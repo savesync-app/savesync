@@ -28,6 +28,10 @@ COPY --from=build /out/ /
 
 # ---- runtime ------------------------------------------------------------------------------
 FROM alpine:3.22
+LABEL org.opencontainers.image.title="SaveSync" \
+      org.opencontainers.image.description="Self-hosted cloud saves with checkpoints for Steam, Switch emulators, recomps, RetroArch and every launcher" \
+      org.opencontainers.image.source="https://github.com/savesync-app/savesync" \
+      org.opencontainers.image.licenses="MIT"
 RUN apk add --no-cache ca-certificates tzdata su-exec
 COPY --from=build /out/savesync-server /usr/local/bin/savesync-server
 COPY --from=build /out/savesync /usr/local/bin/savesync
