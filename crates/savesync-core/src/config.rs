@@ -28,7 +28,7 @@ pub struct AgentConfig {
     /// The apps' language (`de`, `en`, …). None: the system's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    /// The desktop app's tray icon: `white` or `black`. None: the logo in color.
+    /// The desktop app's tray icon: `black`, or `color` for the logo. None: white.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tray_icon: Option<String>,
     /// Per-source override of the sync mode, keyed by the source id.

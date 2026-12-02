@@ -197,7 +197,7 @@
   "Start with my computer": "Démarrer avec l'ordinateur",
   "Runs quietly in the tray.": "Tourne discrètement dans la zone de notification.",
   "Tray icon": "Icône de la barre système",
-  "White or black can fit your taskbar better. It turns while SaveSync syncs.": "Blanc ou noir peut mieux convenir à votre barre des tâches. Elle tourne pendant que SaveSync synchronise.",
+  "Black fits a light taskbar. The icon turns while SaveSync syncs.": "Le noir convient à une barre des tâches claire. L'icône tourne pendant que SaveSync synchronise.",
   "Color": "Couleur",
   "White": "Blanc",
   "Black": "Noir",
