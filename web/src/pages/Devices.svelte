@@ -147,7 +147,12 @@
   <div class="pair">
     <div class="code-box">
       <span class="faint small">{t('Pairing code')}</span>
-      <div class="code">{code?.code.slice(0, 3) ?? '···'}<span>-</span>{code?.code.slice(3) ?? '···'}</div>
+      <div class="row code-row">
+        <div class="code">{code?.code.slice(0, 3) ?? '···'}<span>-</span>{code?.code.slice(3) ?? '···'}</div>
+        {#if code && remaining > 0}
+          <Button size="sm" variant="ghost" iconOnly icon={Copy} title={t('Copy')} onclick={() => copy(code?.code ?? '')} />
+        {/if}
+      </div>
       <span class="faint small">
         {#if remaining > 0}{t('valid for {time}', { time: `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}` })}{:else if code}{t('expired')}{/if}
       </span>
@@ -257,6 +262,9 @@
   .code span {
     opacity: 0.4;
     margin: 0 2px;
+  }
+  .code-row {
+    gap: 8px;
   }
   .server {
     display: flex;
