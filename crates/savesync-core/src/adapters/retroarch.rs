@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 const SAVE_EXTS: &[&str] = &["srm", "sav", "sra", "eep", "fla", "mpk", "dsv", "mcd", "mcr", "rtc"];
 
-fn save_dirs(ctx: &ScanContext) -> Vec<PathBuf> {
+/// RetroArch's `saves` folders here: the ones set by hand, then the usual places.
+pub fn save_dirs(ctx: &ScanContext) -> Vec<PathBuf> {
     let home = &ctx.home;
     let mut v = ctx.config.retroarch_dirs.clone();
     // Set up by EmuDeck, maybe on an SD card or another drive.

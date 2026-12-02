@@ -39,12 +39,14 @@ fn launcher_label(id: &str) -> &str {
 fn library_dirs(ctx: &ScanContext) -> Vec<(String, PathBuf)> {
     let home = &ctx.home;
     let mut out: Vec<(String, PathBuf)> = Vec::new();
-    for (id, dirs) in &ctx.config.library_dirs {
+    for (id, dirs) in ctx.config.library_dirs.iter().filter(|(id, _)| ctx.enabled(id)) {
         out.extend(dirs.iter().map(|d| (id.clone(), d.clone())));
     }
     out.extend(ctx.launchers.libraries.iter().map(|(id, d)| (id.to_string(), d.clone())));
-    for d in [home.join("AnkerGames"), home.join("Games/AnkerGames"), PathBuf::from("C:\\AnkerGames"), PathBuf::from("D:\\AnkerGames")] {
-        out.push(("ankergames".into(), d));
+    if ctx.enabled("ankergames") {
+        for d in [home.join("AnkerGames"), home.join("Games/AnkerGames"), PathBuf::from("C:\\AnkerGames"), PathBuf::from("D:\\AnkerGames")] {
+            out.push(("ankergames".into(), d));
+        }
     }
     let mut seen = HashSet::new();
     out.retain(|(id, d)| d.is_dir() && seen.insert((id.clone(), d.clone())));
@@ -110,16 +112,48 @@ fn identity(entry: &LudusaviGame) -> GameIdentity {
     GameIdentity { keys, title: entry.name.clone(), system: "pc".into(), steam_appid: entry.steam, title_is_guess: false }
 }
 
+/// The launchers that run games in Wine prefixes: (id, the label of their prefixes).
+pub const PREFIX_APPS: &[(&str, &str)] = &[
+    ("wine", "Wine"),
+    ("lutris", "Lutris"),
+    ("heroic", "Heroic"),
+    ("bottles", "Bottles"),
+    ("hydra", "Hydra"),
+    ("ankergames", "AnkerGames"),
+    ("steam", "Non-Steam (Proton)"),
+];
+
+fn children(dir: impl AsRef<Path>) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default()
+}
+
+/// The prefixes in a folder set by hand: the folder itself, or the folders in it (Heroic, Lutris
+/// and Bottles keep one per game), each maybe with Proton's `pfx`.
+pub fn prefixes_in(dir: &Path) -> Vec<PathBuf> {
+    let mut v = vec![dir.to_path_buf(), dir.join("pfx")];
+    for c in children(dir) {
+        v.push(c.join("pfx"));
+        v.push(c.join("prefix"));
+        v.push(c);
+    }
+    v.retain(|p| is_wine_prefix(p));
+    v
+}
+
 /// Wine prefixes on this machine: (label, prefix).
-fn wine_prefixes(ctx: &ScanContext) -> Vec<(String, PathBuf)> {
+pub fn wine_prefixes(ctx: &ScanContext) -> Vec<(String, PathBuf)> {
     if cfg!(windows) {
         return Vec::new();
     }
     let home = &ctx.home;
     let mut out: Vec<(String, PathBuf)> = Vec::new();
-    let children = |dir: PathBuf| -> Vec<PathBuf> {
-        std::fs::read_dir(dir).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default()
-    };
+    // Folders set by hand first, so they keep the launcher's name.
+    for (id, label) in PREFIX_APPS {
+        let legacy = if *id == "wine" { ctx.config.extra_prefixes.as_slice() } else { &[] };
+        for dir in ctx.config.app_dirs(id).iter().chain(legacy) {
+            out.extend(prefixes_in(dir).into_iter().map(|p| (label.to_string(), p)));
+        }
+    }
     out.push(("Wine".into(), home.join(".wine")));
     for p in children(home.join("Games")) {
         out.push(("Lutris".into(), p.clone()));
@@ -163,11 +197,9 @@ fn wine_prefixes(ctx: &ScanContext) -> Vec<(String, PathBuf)> {
             }
         }
     }
-    for p in &ctx.config.extra_prefixes {
-        out.push(("Wine".into(), p.clone()));
-    }
+    let on = |label: &str| PREFIX_APPS.iter().find(|(_, l)| *l == label).is_none_or(|(id, _)| ctx.enabled(id));
     let mut seen = HashSet::new();
-    out.retain(|(_, p)| is_wine_prefix(p) && seen.insert(std::fs::canonicalize(p).unwrap_or(p.clone())));
+    out.retain(|(label, p)| on(label) && is_wine_prefix(p) && seen.insert(std::fs::canonicalize(p).unwrap_or(p.clone())));
     out
 }
 

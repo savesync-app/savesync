@@ -147,8 +147,12 @@ fn setting(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Where EmuDeck is on this machine: its settings first, then the usual places.
-pub fn find(home: &Path) -> Option<EmuDeck> {
+/// Where EmuDeck is on this machine: a folder set by hand (`extra`), its settings, then the usual
+/// places.
+pub fn find(home: &Path, extra: &[PathBuf]) -> Option<EmuDeck> {
+    if let Some(saves) = extra.iter().find_map(|d| saves_in(d)) {
+        return Some(EmuDeck { saves });
+    }
     let mut candidates = Vec::new();
     let settings = if cfg!(windows) {
         dirs::config_dir().map(|d| d.join("EmuDeck").join("settings.ps1"))
@@ -408,7 +412,76 @@ fn ids_in(emu: &Emu, root: &Path) -> Vec<String> {
     ids
 }
 
-fn source(emu: &Emu, root: &Path, found: Found, potential: bool) -> DetectedSource {
+/// The `saves` folder of an EmuDeck `Emulation` folder, or the folder itself when it is one.
+pub fn saves_in(dir: &Path) -> Option<PathBuf> {
+    let saves = dir.join("saves");
+    if saves.is_dir() {
+        return Some(saves);
+    }
+    let deck = EmuDeck { saves: dir.to_path_buf() };
+    let used = !present(&deck).is_empty() || deck.retroarch_saves().is_some() || !deck.switch_bases().is_empty();
+    used.then(|| dir.to_path_buf())
+}
+
+/// An emulator's id in the config and the app: its first folder name, in small letters.
+fn emu_id(emu: &Emu) -> String {
+    emu.names[0].to_ascii_lowercase()
+}
+
+/// The emulators EmuDeck sets up: (id, name, system). Dolphin is one, for Wii and GameCube.
+pub fn emulators() -> Vec<(String, &'static str, &'static str)> {
+    let mut out: Vec<(String, &'static str, &'static str)> = Vec::new();
+    for e in EMUS {
+        if !out.iter().any(|(id, _, _)| *id == emu_id(e)) {
+            out.push((emu_id(e), e.label, e.system));
+        }
+    }
+    out
+}
+
+/// The emulator a source belongs to, from its label.
+pub fn emulator_of(label: &str) -> Option<String> {
+    let label = label.strip_prefix("EmuDeck · ").unwrap_or(label);
+    EMUS.iter().find(|e| e.label == label).map(emu_id)
+}
+
+/// Where an emulator keeps its saves in a folder set by hand: its subfolder (`Wii`, `GC`,
+/// `saves`) when there is one, else the folder itself for a plain `saves` folder.
+fn root_in(emu: &Emu, dir: &Path) -> Option<PathBuf> {
+    match child(dir, emu.folder).filter(|d| d.is_dir()) {
+        Some(d) => Some(d),
+        None => (emu.folder == "saves" && dir.is_dir()).then(|| dir.to_path_buf()),
+    }
+}
+
+/// Whether `dir`, set by hand, holds the saves of the emulator `id`.
+pub fn looks_right(id: &str, dir: &Path) -> bool {
+    EMUS.iter().filter(|e| emu_id(e) == id).any(|e| root_in(e, dir).is_some())
+}
+
+/// A place with saves of one emulator: the folder and whether EmuDeck made it.
+type Place = (&'static Emu, PathBuf, bool);
+
+/// The emulators that are on: their folders set by hand, then EmuDeck's.
+fn places(ctx: &ScanContext) -> Vec<Place> {
+    let mut out: Vec<Place> = Vec::new();
+    for e in EMUS.iter().filter(|e| ctx.enabled(&emu_id(e))) {
+        out.extend(ctx.config.app_dirs(&emu_id(e)).iter().filter_map(|d| root_in(e, d)).map(|root| (e, root, false)));
+    }
+    if let Some(deck) = &ctx.emudeck {
+        out.extend(present(deck).into_iter().filter(|(e, _)| ctx.enabled(&emu_id(e))).map(|(e, root)| (e, root, true)));
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|(e, root, _)| seen.insert((e.token, std::fs::canonicalize(root).unwrap_or(root.clone()))));
+    out
+}
+
+/// Where each emulator's saves are here: (id, folder).
+pub fn found(ctx: &ScanContext) -> Vec<(String, PathBuf)> {
+    places(ctx).into_iter().map(|(e, root, _)| (emu_id(e), root)).collect()
+}
+
+fn source(emu: &Emu, root: &Path, found: Found, potential: bool, deck: bool) -> DetectedSource {
     let mut keys = vec![place_key(emu, &found.id)];
     keys.extend(found.keys.into_iter().filter(|k| !k.is_empty()));
     let mut seen = std::collections::HashSet::new();
@@ -419,7 +492,7 @@ fn source(emu: &Emu, root: &Path, found: Found, potential: bool) -> DetectedSour
         id: source_id(&["emudeck", emu.token, &root.to_string_lossy(), &found.id]),
         identity: GameIdentity { keys, title: found.title, system: emu.system.into(), steam_appid: None, title_is_guess: found.guess },
         kind: "emudeck".into(),
-        label: format!("EmuDeck · {}", emu.label),
+        label: if deck { format!("EmuDeck · {}", emu.label) } else { emu.label.to_string() },
         display_root: root.display().to_string(),
         roots,
         patterns: found.patterns,
@@ -435,17 +508,24 @@ fn present(deck: &EmuDeck) -> Vec<(&'static Emu, PathBuf)> {
     EMUS.iter().filter_map(|e| e.names.iter().find_map(|n| deck.folder(n, e.folder)).map(|root| (e, root))).collect()
 }
 
+fn deck_places(deck: &EmuDeck) -> Vec<Place> {
+    present(deck).into_iter().map(|(e, root)| (e, root, true)).collect()
+}
+
 pub fn scan(ctx: &ScanContext) -> Vec<DetectedSource> {
-    let Some(deck) = &ctx.emudeck else { return Vec::new() };
-    scan_deck(deck)
+    scan_places(&places(ctx))
 }
 
 pub fn scan_deck(deck: &EmuDeck) -> Vec<DetectedSource> {
+    scan_places(&deck_places(deck))
+}
+
+fn scan_places(places: &[Place]) -> Vec<DetectedSource> {
     let mut out = Vec::new();
-    for (emu, root) in present(deck) {
-        for id in ids_in(emu, &root) {
-            if let Some(found) = found_for(emu, &root, &id) {
-                out.push(source(emu, &root, found, false));
+    for (emu, root, deck) in places {
+        for id in ids_in(emu, root) {
+            if let Some(found) = found_for(emu, root, &id) {
+                out.push(source(emu, root, found, false, *deck));
             }
         }
     }
@@ -454,13 +534,16 @@ pub fn scan_deck(deck: &EmuDeck) -> Vec<DetectedSource> {
 
 /// A game another device has, which this device can take into an emulator that is here.
 pub fn candidates(ctx: &ScanContext, game: &Game) -> Vec<DetectedSource> {
-    let Some(deck) = &ctx.emudeck else { return Vec::new() };
-    candidates_in(deck, game)
+    candidates_at(&places(ctx), game)
 }
 
 pub fn candidates_in(deck: &EmuDeck, game: &Game) -> Vec<DetectedSource> {
+    candidates_at(&deck_places(deck), game)
+}
+
+fn candidates_at(places: &[Place], game: &Game) -> Vec<DetectedSource> {
     let mut out = Vec::new();
-    for (emu, root) in present(deck) {
+    for (emu, root, deck) in places {
         let prefix = place_key(emu, "");
         for key in &game.keys {
             let Some(id) = key.strip_prefix(&prefix) else { continue };
@@ -474,10 +557,10 @@ pub fn candidates_in(deck: &EmuDeck, game: &Game) -> Vec<DetectedSource> {
             if id.is_empty() || !safe {
                 continue;
             }
-            if let Some(mut found) = found_for(emu, &root, id) {
+            if let Some(mut found) = found_for(emu, root, id) {
                 found.title = game.title.clone();
                 found.keys = game.keys.clone();
-                out.push(source(emu, &root, found, true));
+                out.push(source(emu, root, found, true, *deck));
             }
         }
     }

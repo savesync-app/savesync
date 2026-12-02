@@ -10,6 +10,7 @@
 //! | `emudeck`   | EmuDeck's emulators (DuckStation, PCSX2, PPSSPP, RPCS3, Dolphin, …); hands its Switch emulators and RetroArch to their adapters |
 //! | `custom`    | folders the user added by hand                                         |
 
+pub mod apps;
 pub mod emudeck;
 pub mod launchers;
 pub mod pc;
@@ -112,14 +113,17 @@ pub struct ScanContext<'a> {
 impl<'a> ScanContext<'a> {
     pub fn new(config: &'a AgentConfig, index: Option<&'a LudusaviIndex>) -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let steam = steam::find_installs(&home);
-        let emudeck = emudeck::find(&home);
-        let launchers = launchers::find(&home);
+        let steam = steam::find_installs(&home, config.app_dirs("steam"));
+        // EmuDeck off: none of its folders, also not for the Switch emulators and RetroArch.
+        let emudeck = if config.enabled("emudeck") { emudeck::find(&home, config.app_dirs("emudeck")) } else { None };
+        let mut launchers = launchers::find(&home);
+        launchers.keep(|id| config.enabled(id));
         ScanContext { config, home, index: index.map(|i| i.lookup()), steam, claimed: Vec::new(), emudeck, launchers }
     }
 
-    pub fn enabled(&self, adapter: &str) -> bool {
-        !self.config.disabled_adapters.iter().any(|a| a == adapter)
+    /// Whether an adapter or a single launcher or emulator is on.
+    pub fn enabled(&self, id: &str) -> bool {
+        self.config.enabled(id)
     }
 
     /// Steam app ids installed through Steam on this machine.
@@ -144,9 +148,8 @@ pub fn scan_all(config: &AgentConfig, index: Option<&LudusaviIndex>) -> Vec<Dete
     if ctx.enabled("retroarch") {
         out.extend(retroarch::scan(&ctx));
     }
-    if ctx.enabled("emudeck") {
-        out.extend(emudeck::scan(&ctx));
-    }
+    // EmuDeck's emulators and the ones in folders set by hand; each can be off on its own.
+    out.extend(emudeck::scan(&ctx));
     out.extend(custom_sources(&ctx));
     if ctx.enabled("pc") {
         // Recomps and emulators are often in the Ludusavi manifest too; keep the specific source.

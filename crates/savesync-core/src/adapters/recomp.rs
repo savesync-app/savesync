@@ -120,6 +120,12 @@ fn source(def: &RecompDef, dir: &Path, potential: bool) -> DetectedSource {
     }
 }
 
+/// The folders of the recomps that ran here.
+pub fn installed(ctx: &ScanContext) -> Vec<PathBuf> {
+    let roots = native_roots(&ctx.home);
+    definitions().iter().flat_map(|d| d.paths.iter().flat_map(|t| expand(t, &roots, true)).collect::<Vec<_>>()).collect()
+}
+
 pub fn scan(ctx: &ScanContext) -> Vec<DetectedSource> {
     let roots = native_roots(&ctx.home);
     let mut out = Vec::new();

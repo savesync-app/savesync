@@ -88,10 +88,11 @@ fn candidate_roots(home: &Path) -> Vec<PathBuf> {
     v
 }
 
-pub fn find_installs(home: &Path) -> Vec<SteamInstall> {
+/// The Steam installs here: `extra` (folders set by hand) first, then the usual places.
+pub fn find_installs(home: &Path, extra: &[PathBuf]) -> Vec<SteamInstall> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for root in candidate_roots(home) {
+    for root in extra.iter().cloned().chain(candidate_roots(home)) {
         if !root.join("steamapps").is_dir() {
             continue;
         }

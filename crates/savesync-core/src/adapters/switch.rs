@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// (kind, label, data folder name)
-const YUZU_FAMILY: &[(&str, &str, &str)] = &[
+pub const YUZU_FAMILY: &[(&str, &str, &str)] = &[
     ("eden", "Eden", "eden"),
     ("lichii", "Lichii", "lichii"),
     ("eglantine", "Eglantine", "eglantine"),
@@ -45,7 +45,7 @@ fn find_installs(ctx: &ScanContext) -> Vec<EmuInstall> {
     let mut seen = HashSet::new();
     let mut push = |kind: &str, label: &str, base: PathBuf, ryujinx: bool, out: &mut Vec<EmuInstall>| {
         let marker = if ryujinx { base.join("bis") } else { base.join("nand") };
-        if !marker.is_dir() {
+        if !marker.is_dir() || !ctx.enabled(kind) {
             return;
         }
         let canon = std::fs::canonicalize(&base).unwrap_or(base);
@@ -53,6 +53,16 @@ fn find_installs(ctx: &ScanContext) -> Vec<EmuInstall> {
             out.push(EmuInstall { kind: kind.into(), label: label.into(), base: canon, ryujinx });
         }
     };
+
+    // Folders set by hand first, so they keep the emulator's name.
+    for (kind, label, _) in YUZU_FAMILY {
+        for b in ctx.config.app_dirs(kind) {
+            push(kind, label, b.clone(), false, &mut out);
+        }
+    }
+    for b in ctx.config.app_dirs("ryujinx") {
+        push("ryujinx", "Ryujinx", b.clone(), true, &mut out);
+    }
 
     for (kind, label, dir) in YUZU_FAMILY {
         let mut bases = Vec::new();
@@ -98,6 +108,11 @@ fn find_installs(ctx: &ScanContext) -> Vec<EmuInstall> {
         push("ryujinx", "Ryujinx", extra.clone(), true, &mut out);
     }
     out
+}
+
+/// Every Switch emulator here: (kind, the folder with `nand` or `bis`).
+pub fn found(ctx: &ScanContext) -> Vec<(String, PathBuf)> {
+    find_installs(ctx).into_iter().map(|e| (e.kind, e.base)).collect()
 }
 
 fn is_hex(s: &str, len: usize) -> bool {

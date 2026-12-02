@@ -47,7 +47,12 @@ pub struct AgentConfig {
     /// Extra RetroArch `saves` folders.
     #[serde(default)]
     pub retroarch_dirs: Vec<PathBuf>,
-    /// Adapters to skip entirely (`steam`, `switch`, `pc`, `recomp`, `retroarch`, `emudeck`).
+    /// Folders set by hand per launcher or emulator (`steam`, `eden`, `ryujinx`, `emudeck`,
+    /// `duckstation`, …), see `adapters::apps`.
+    #[serde(default)]
+    pub app_dirs: BTreeMap<String, Vec<PathBuf>>,
+    /// Adapters (`steam`, `switch`, `pc`, `recomp`, `retroarch`, `emudeck`) and single launchers
+    /// or emulators (`hydra`, `eden`, `duckstation`, …) to skip entirely.
     #[serde(default)]
     pub disabled_adapters: Vec<String>,
 }
@@ -86,6 +91,16 @@ impl Default for AgentConfig {
 impl AgentConfig {
     pub fn is_paired(&self) -> bool {
         self.server_url.is_some() && self.token.is_some()
+    }
+
+    /// Whether an adapter or a single launcher or emulator is on.
+    pub fn enabled(&self, id: &str) -> bool {
+        !self.disabled_adapters.iter().any(|a| a == id)
+    }
+
+    /// The folders set by hand for a launcher or emulator.
+    pub fn app_dirs(&self, id: &str) -> &[PathBuf] {
+        self.app_dirs.get(id).map(Vec::as_slice).unwrap_or_default()
     }
 }
 

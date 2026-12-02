@@ -31,6 +31,8 @@ pub struct LauncherGame {
 
 #[derive(Debug, Default)]
 pub struct Found {
+    /// The launchers whose data folder is here.
+    pub installed: Vec<&'static str>,
     /// Folders the launchers install games into.
     pub libraries: Vec<(&'static str, PathBuf)>,
     pub games: Vec<LauncherGame>,
@@ -39,6 +41,14 @@ pub struct Found {
 }
 
 impl Found {
+    /// Leaves out the launchers `on` says no to.
+    pub fn keep(&mut self, on: impl Fn(&str) -> bool) {
+        self.installed.retain(|l| on(l));
+        self.libraries.retain(|(l, _)| on(l));
+        self.games.retain(|g| on(g.launcher));
+        self.prefixes.retain(|(l, _)| on(l));
+    }
+
     fn library(&mut self, launcher: &'static str, dir: PathBuf) {
         if !self.libraries.iter().any(|(l, d)| *l == launcher && *d == dir) {
             self.libraries.push((launcher, dir));
@@ -53,10 +63,14 @@ pub fn find(home: &Path) -> Found {
     let Some(config) = dirs::config_dir() else { return found };
     let hydra_dir = config.join("hydralauncher");
     if hydra_dir.is_dir() {
+        found.installed.push(HYDRA);
         let db = crate::leveldb::read(&hydra_dir.join("hydra-db")).unwrap_or_default();
         hydra(&db, &hydra_dir, home, dirs::download_dir(), &mut found);
     }
     let anker_dir = config.join("net.ankergames.launcher");
+    if anker_dir.is_dir() {
+        found.installed.push(ANKER);
+    }
     let json = |name: &str| std::fs::read(anker_dir.join(name)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
     anker(&json("library.json"), &json("preferences.json"), &mut found);
     found.libraries.retain(|(_, d)| d.is_dir());

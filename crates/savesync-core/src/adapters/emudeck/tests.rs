@@ -113,7 +113,7 @@ fn fake_emudeck() -> (PathBuf, PathBuf) {
 #[test]
 fn emudeck_is_found_where_its_settings_say() {
     let (dir, home) = fake_emudeck();
-    let deck = find(&home).expect("found");
+    let deck = find(&home, &[]).expect("found");
     assert_eq!(deck.saves, dir.join("sdcard/Emulation/saves"));
     // The Switch emulator's folder with `nand`, and RetroArch's saves, through the links.
     let bases = deck.switch_bases();
@@ -148,7 +148,7 @@ fn titles_come_from_param_sfo_and_wii_banners() {
 #[test]
 fn every_emulator_gives_one_game_per_save() {
     let (dir, home) = fake_emudeck();
-    let deck = find(&home).unwrap();
+    let deck = find(&home, &[]).unwrap();
     let mut found: Vec<(String, String, String)> = scan_deck(&deck)
         .into_iter()
         .map(|s| (s.label.clone(), s.identity.title.clone(), s.identity.system.clone()))
@@ -176,7 +176,7 @@ fn every_emulator_gives_one_game_per_save() {
 #[test]
 fn a_game_holds_only_its_own_files() {
     let (dir, home) = fake_emudeck();
-    let deck = find(&home).unwrap();
+    let deck = find(&home, &[]).unwrap();
     let sources = scan_deck(&deck);
     let files = |title: &str| -> Vec<String> {
         let s = sources.iter().find(|s| s.identity.title == title).unwrap();
@@ -198,7 +198,7 @@ fn a_game_holds_only_its_own_files() {
 #[test]
 fn another_device_can_take_a_save_it_does_not_have_yet() {
     let (dir, home) = fake_emudeck();
-    let deck = find(&home).unwrap();
+    let deck = find(&home, &[]).unwrap();
     let game = |keys: &[&str]| Game {
         id: "g".into(),
         title: "Crash Bandicoot".into(),
@@ -225,5 +225,45 @@ fn another_device_can_take_a_save_it_does_not_have_yet() {
     for bad in ["emudeck:ppsspp:*", "emudeck:ppsspp:../x", "emudeck:duckstation:../../etc/passwd", "emudeck:pcsx2:all"] {
         assert!(candidates_in(&deck, &game(&[bad])).is_empty(), "{bad}");
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A context with this config and EmuDeck at `deck`, nothing else.
+fn context<'a>(config: &'a crate::config::AgentConfig, deck: Option<EmuDeck>) -> ScanContext<'a> {
+    ScanContext {
+        config,
+        home: PathBuf::from("/nonexistent"),
+        index: None,
+        steam: vec![],
+        claimed: vec![],
+        emudeck: deck,
+        launchers: Default::default(),
+    }
+}
+
+/// Without EmuDeck: DuckStation's own folder set by hand, Dolphin's user folder with `Wii`.
+#[cfg(unix)]
+#[test]
+fn emulators_in_folders_set_by_hand() {
+    let (dir, _) = fake_emudeck();
+    let mut config = crate::config::AgentConfig::default();
+    crate::adapters::apps::add_dir(&mut config, "duckstation", dir.join("sdcard/Emulation/saves/duckstation/saves"));
+    crate::adapters::apps::add_dir(&mut config, "dolphin", dir.join("home/.var/app/org.DolphinEmu.dolphin-emu/data/dolphin-emu"));
+    let mut found: Vec<(String, String)> = scan(&context(&config, None)).into_iter().map(|s| (s.label, s.identity.title)).collect();
+    found.sort();
+    let found: Vec<(&str, &str)> = found.iter().map(|(l, t)| (l.as_str(), t.as_str())).collect();
+    assert_eq!(found, [("Dolphin", "Super Smash Bros. Brawl"), ("DuckStation", "Final Fantasy VII")]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_emulator_that_is_off_is_left_out() {
+    let (dir, home) = fake_emudeck();
+    let mut config = crate::config::AgentConfig::default();
+    crate::adapters::apps::set_enabled(&mut config, "duckstation", false);
+    let sources = scan(&context(&config, find(&home, &[])));
+    assert!(!sources.is_empty());
+    assert!(sources.iter().all(|s| !s.label.contains("DuckStation")));
     let _ = std::fs::remove_dir_all(dir);
 }
