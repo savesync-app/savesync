@@ -11,6 +11,7 @@
 //! | `custom`    | folders the user added by hand                                         |
 
 pub mod emudeck;
+pub mod launchers;
 pub mod pc;
 pub mod recomp;
 pub mod retroarch;
@@ -104,6 +105,8 @@ pub struct ScanContext<'a> {
     pub claimed: Vec<PathBuf>,
     /// EmuDeck's `Emulation/saves`, when it is set up here.
     pub emudeck: Option<emudeck::EmuDeck>,
+    /// The games, folders and prefixes of Hydra and AnkerGames.
+    pub launchers: launchers::Found,
 }
 
 impl<'a> ScanContext<'a> {
@@ -111,7 +114,8 @@ impl<'a> ScanContext<'a> {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let steam = steam::find_installs(&home);
         let emudeck = emudeck::find(&home);
-        ScanContext { config, home, index: index.map(|i| i.lookup()), steam, claimed: Vec::new(), emudeck }
+        let launchers = launchers::find(&home);
+        ScanContext { config, home, index: index.map(|i| i.lookup()), steam, claimed: Vec::new(), emudeck, launchers }
     }
 
     pub fn enabled(&self, adapter: &str) -> bool {

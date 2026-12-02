@@ -6,6 +6,7 @@
 //! emulator whose `remote` folder has the same layout as Steam Cloud; those map
 //! to `<steamRemote>` and merge with the real Steam copy of the game.
 
+use super::launchers::LauncherGame;
 use super::{
     is_wine_prefix, ludusavi_patterns, native_os, native_roots, source_id, wine_roots, DetectedSource, PathCtx, ScanContext,
 };
@@ -14,7 +15,7 @@ use crate::ludusavi::LudusaviGame;
 use crate::model::{Game, GameIdentity, SyncMode};
 use crate::names::{normalize_title, title_key};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Steam emulators used by repacks: (label, folder holding `<appid>/remote`).
 const STEAM_EMUS: &[(&str, &str)] = &[
@@ -33,26 +34,20 @@ fn launcher_label(id: &str) -> &str {
     LAUNCHERS.iter().find(|(i, _)| *i == id).map(|(_, l)| *l).unwrap_or(id)
 }
 
-/// Library folders per launcher: configured ones plus a few common defaults.
+/// Library folders per launcher: configured ones, the ones the launchers name and a few
+/// common defaults.
 fn library_dirs(ctx: &ScanContext) -> Vec<(String, PathBuf)> {
     let home = &ctx.home;
     let mut out: Vec<(String, PathBuf)> = Vec::new();
     for (id, dirs) in &ctx.config.library_dirs {
         out.extend(dirs.iter().map(|d| (id.clone(), d.clone())));
     }
-    // Hydra downloads into the system "Downloads" folder unless changed.
-    let hydra_installed = dirs::config_dir().map(|d| d.join("hydralauncher").is_dir()).unwrap_or(false);
-    if hydra_installed && !ctx.config.library_dirs.contains_key("hydra") {
-        if let Some(dl) = dirs::download_dir() {
-            out.push(("hydra".into(), dl));
-        }
+    out.extend(ctx.launchers.libraries.iter().map(|(id, d)| (id.to_string(), d.clone())));
+    for d in [home.join("AnkerGames"), home.join("Games/AnkerGames"), PathBuf::from("C:\\AnkerGames"), PathBuf::from("D:\\AnkerGames")] {
+        out.push(("ankergames".into(), d));
     }
-    if !ctx.config.library_dirs.contains_key("ankergames") {
-        for d in [home.join("AnkerGames"), home.join("Games/AnkerGames"), PathBuf::from("C:\\AnkerGames"), PathBuf::from("D:\\AnkerGames")] {
-            out.push(("ankergames".into(), d));
-        }
-    }
-    out.retain(|(_, d)| d.is_dir());
+    let mut seen = HashSet::new();
+    out.retain(|(id, d)| d.is_dir() && seen.insert((id.clone(), d.clone())));
     out
 }
 
@@ -65,7 +60,15 @@ struct LibraryGame<'a> {
 
 fn library_games<'a>(ctx: &'a ScanContext) -> Vec<LibraryGame<'a>> {
     let Some(index) = ctx.index.as_ref() else { return Vec::new() };
-    let mut out = Vec::new();
+    let mut out: Vec<LibraryGame> = Vec::new();
+    // The games the launchers list, in the folders they put them in.
+    for g in &ctx.launchers.games {
+        let Some(entry) = g.steam.and_then(|id| index.by_steam(id)).or_else(|| index.by_title(&g.title)) else { continue };
+        let base = game_folder(g, entry);
+        let dir_name = base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        out.push(LibraryGame { launcher: g.launcher.to_string(), base, dir_name, entry });
+    }
+    // Every other folder in a library, by its name.
     for (launcher, dir) in library_dirs(ctx) {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.filter_map(|e| e.ok()) {
@@ -73,13 +76,29 @@ fn library_games<'a>(ctx: &'a ScanContext) -> Vec<LibraryGame<'a>> {
                 continue;
             }
             let name = e.file_name().to_string_lossy().into_owned();
-            let entry = index.by_install_dir(&name).into_iter().next().or_else(|| index.by_title(&name));
-            if let Some(entry) = entry {
-                out.push(LibraryGame { launcher: launcher.clone(), base: e.path(), dir_name: name, entry });
+            let Some(entry) = index.by_install_dir(&name).into_iter().next().or_else(|| index.by_title(&name)) else { continue };
+            if out.iter().any(|g| g.base == e.path() || (g.launcher == launcher && std::ptr::eq(g.entry, entry))) {
+                continue;
             }
+            out.push(LibraryGame { launcher: launcher.clone(), base: e.path(), dir_name: name, entry });
         }
     }
     out
+}
+
+/// The game's own folder in the one the launcher made: the folder named as Ludusavi knows the
+/// game, else the executable's, else the launcher's.
+fn game_folder(g: &LauncherGame, entry: &LudusaviGame) -> PathBuf {
+    let named = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| entry.install.iter().any(|i| i.eq_ignore_ascii_case(n)));
+    let exe_dir = g.exe.as_deref().filter(|e| e.is_file()).and_then(Path::parent);
+    let above_exe = exe_dir.into_iter().flat_map(Path::ancestors).take_while(|a| a.starts_with(&g.root)).map(Path::to_path_buf);
+    let below_root = std::fs::read_dir(&g.root).into_iter().flatten().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir());
+    above_exe
+        .chain(std::iter::once(g.root.clone()))
+        .chain(below_root)
+        .find(named)
+        .or_else(|| exe_dir.map(Path::to_path_buf))
+        .unwrap_or_else(|| g.root.clone())
 }
 
 fn identity(entry: &LudusaviGame) -> GameIdentity {
@@ -129,6 +148,11 @@ fn wine_prefixes(ctx: &ScanContext) -> Vec<(String, PathBuf)> {
                 }
             }
         }
+    }
+    // The prefixes the launchers name. Proton keeps the prefix in `pfx`.
+    for (id, p) in &ctx.launchers.prefixes {
+        out.push((launcher_label(id).into(), p.join("pfx")));
+        out.push((launcher_label(id).into(), p.clone()));
     }
     // Non-Steam games added to Steam (common on the Steam Deck) run in their own Proton prefix.
     let installed = ctx.installed_steam_ids();
@@ -202,6 +226,7 @@ pub fn scan(ctx: &ScanContext) -> Vec<DetectedSource> {
             let launcher = attribution.get(&normalize_title(&entry.name)).copied();
             let label = match (launcher, c.label.as_str()) {
                 (Some(l), "PC") => l.to_string(),
+                (Some(l), other) if l == other => l.to_string(),
                 (Some(l), other) => format!("{l} ({other})"),
                 (None, other) => other.to_string(),
             };
@@ -355,3 +380,6 @@ pub fn candidate(ctx: &ScanContext, game: &Game) -> Option<DetectedSource> {
         format: None,
     })
 }
+
+#[cfg(test)]
+mod tests;

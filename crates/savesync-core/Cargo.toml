@@ -8,7 +8,7 @@ license.workspace = true
 [features]
 default = ["client"]
 # Everything a device needs: scanning, HTTP client, sync engine, file watcher.
-client = ["dep:reqwest", "dep:tokio", "dep:notify", "dep:globset", "dep:walkdir"]
+client = ["dep:reqwest", "dep:tokio", "dep:notify", "dep:globset", "dep:walkdir", "dep:snap"]
 # Converting the upstream Ludusavi YAML manifest into our compact index (server side).
 manifest-build = ["dep:serde_yaml"]
 
@@ -30,6 +30,7 @@ notify = { version = "6", optional = true }
 globset = { version = "0.4", optional = true }
 walkdir = { version = "2", optional = true }
 serde_yaml = { version = "0.9", optional = true }
+snap = { version = "1", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"

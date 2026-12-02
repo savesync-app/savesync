@@ -21,6 +21,8 @@ pub mod config;
 #[cfg(feature = "client")]
 pub mod fsglob;
 #[cfg(feature = "client")]
+pub mod leveldb;
+#[cfg(feature = "client")]
 pub mod runner;
 #[cfg(feature = "client")]
 pub mod sync;
