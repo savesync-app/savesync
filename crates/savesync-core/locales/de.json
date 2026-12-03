@@ -457,6 +457,8 @@
   "Newer save from Steam Cloud": "Neuerer Spielstand aus Steam Cloud",
   "Both sides changed; this device had the newer save. The other one is kept in the history.": "Beide Seiten haben sich geändert; dieses Gerät hatte den neueren Spielstand. Der andere bleibt im Verlauf.",
   "Both sides changed; another device had the newer save. This device's save was kept as a conflict checkpoint.": "Beide Seiten haben sich geändert; ein anderes Gerät hatte den neueren Spielstand. Der Spielstand dieses Geräts wurde als Konflikt-Checkpoint aufbewahrt.",
+  "Conflict: new save from {device} (kept for safety)": "Konflikt: neuer Spielstand von {device} (sicherheitshalber aufbewahrt)",
+  "This save was started after the server had one, so the server's save stays. This device's save was kept as a conflict checkpoint.": "Dieser Spielstand wurde erst begonnen, als der Server schon einen hatte. Darum bleibt der vom Server. Der Spielstand dieses Geräts wurde als Konflikt-Checkpoint aufbewahrt.",
   "A newer save from another device is available (backup mode).": "Ein neuerer Spielstand von einem anderen Gerät ist da (Backup-Modus).",
   "Uploading {game}": "Lade {game} hoch",
   "Downloading {game}": "Lade {game} herunter",

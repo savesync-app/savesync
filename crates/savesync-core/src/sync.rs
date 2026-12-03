@@ -830,8 +830,12 @@ impl Engine {
                 if matches!(detail.snapshot.kind, SnapshotKind::Restore | SnapshotKind::Manual) {
                     remote_newest = remote_newest.max(detail.snapshot.created_at);
                 }
+                // A save begun here only after the server had one is no progress to keep, even when
+                // it is newer: a game just bought on Steam after playing it in AnkerGames starts in
+                // a new Proton prefix.
+                let fresh = base.is_none() && save_born(src).is_some_and(|t| t > detail.snapshot.created_at);
                 status.state = SourceState::Conflict;
-                if local_newest >= remote_newest {
+                if !fresh && local_newest >= remote_newest {
                     let label = format!("Conflict resolved: kept the newer save from {}", cfg.device_name);
                     let snap = self
                         .upload(client, src, &mut game, &local, &matcher, &report, SnapshotKind::Auto, Some(label), true, remote_digest.as_deref())
@@ -839,7 +843,11 @@ impl Engine {
                     self.remember(&src.id, &game.id, Some(snap.id.clone()), local_digest);
                     status.message = Some("Both sides changed; this device had the newer save. The other one is kept in the history.".into());
                 } else {
-                    let label = format!("Conflict: older save from {} (kept for safety)", cfg.device_name);
+                    let label = if fresh {
+                        format!("Conflict: new save from {} (kept for safety)", cfg.device_name)
+                    } else {
+                        format!("Conflict: older save from {} (kept for safety)", cfg.device_name)
+                    };
                     self.upload(client, src, &mut game, &local, &matcher, &report, SnapshotKind::Conflict, Some(label), false, None).await?;
                     if mode == SyncMode::Sync {
                         let digest = self.download(client, src, &detail, &local, &matcher, &converted).await?;
@@ -847,7 +855,11 @@ impl Engine {
                     } else {
                         self.remember(&src.id, &game.id, None, local_digest);
                     }
-                    status.message = Some("Both sides changed; another device had the newer save. This device's save was kept as a conflict checkpoint.".into());
+                    status.message = Some(if fresh {
+                        "This save was started after the server had one, so the server's save stays. This device's save was kept as a conflict checkpoint.".into()
+                    } else {
+                        "Both sides changed; another device had the newer save. This device's save was kept as a conflict checkpoint.".into()
+                    });
                 }
                 let _ = client
                     .report("conflict", Some(&game.id), &format!("Conflict on {} ({}) resolved, nothing lost", cfg.device_name, src.label))
@@ -1170,6 +1182,16 @@ fn watch_dirs_of(src: &DetectedSource) -> Vec<std::path::PathBuf> {
     adapters::static_dirs(src)
 }
 
+/// When the oldest folder of a source's save was made, in ms. `None` when it has none or the
+/// file system does not keep that time.
+fn save_born(src: &DetectedSource) -> Option<i64> {
+    let born = |d: &Path| {
+        let t = std::fs::metadata(d).and_then(|m| m.created()).ok()?;
+        Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
+    };
+    adapters::static_dirs(src).iter().map(|d| born(d)).collect::<Option<Vec<_>>>()?.into_iter().min()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1211,6 +1233,35 @@ mod tests {
         let written = [Path::new("/pfx/Game/Save.dat")];
         assert!(stale_files(&local, &wanted, &written, false).is_empty(), "a file just written stays");
         assert_eq!(stale_files(&local, &wanted, &[], false).len(), 1, "where case counts, it is another file");
+    }
+
+    #[test]
+    fn a_save_folder_knows_when_it_was_made() {
+        let (_, _, dir) = two_apps();
+        let before = now_ms() - 1000;
+        let save = dir.join("save");
+        std::fs::create_dir_all(&save).unwrap();
+        let mut roots = fsglob::RootMap::new();
+        roots.insert("<custom>".into(), save.clone());
+        let src = DetectedSource {
+            id: "s".into(),
+            identity: GameIdentity::default(),
+            kind: "custom".into(),
+            label: "Custom folder".into(),
+            display_root: String::new(),
+            roots,
+            patterns: vec!["<custom>".into()],
+            case_insensitive: false,
+            default_mode: SyncMode::Sync,
+            potential: false,
+            format: None,
+        };
+        if std::fs::metadata(&save).unwrap().created().is_ok() {
+            assert!(save_born(&src).is_some_and(|t| t > before));
+        }
+        std::fs::remove_dir_all(&save).unwrap();
+        assert_eq!(save_born(&src), None, "no folder, no time");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

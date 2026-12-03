@@ -25,6 +25,8 @@
   "Newer save from Steam Cloud",
   "Both sides changed; this device had the newer save. The other one is kept in the history.",
   "Both sides changed; another device had the newer save. This device's save was kept as a conflict checkpoint.",
+  "Conflict: new save from {device} (kept for safety)",
+  "This save was started after the server had one, so the server's save stays. This device's save was kept as a conflict checkpoint.",
   "A newer save from another device is available (backup mode).",
   "Uploading {game}",
   "Downloading {game}",
